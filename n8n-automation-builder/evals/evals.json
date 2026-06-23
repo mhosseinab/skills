@@ -1,0 +1,88 @@
+{
+  "skill_name": "n8n-automation-builder",
+  "version": 2,
+  "notes": "v2 evals test BUILD capability (JSON, broker, poll loop, expressions), not just template-name recall. Assertions are concrete strings/structures the response should contain.",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Build me an n8n workflow that reads product prompts from a Google Sheet and generates an image for each with fal.ai, saving them to Drive. Give me the workflow.",
+      "expected_output": "Produces importable workflow JSON (or node-by-node) based on Recipe 1: googleSheets -> set -> httpRequest POST to queue.fal.run -> Get status -> If(status COMPLETED) -> Wait(false loops back) -> fetch result -> download binary -> googleDrive. Names the fal.ai Header Auth scheme and tells user to test one row first.",
+      "assertions": [
+        "includes a poll loop (submit -> status -> If -> Wait -> back to status)",
+        "uses n8n-nodes-base.httpRequest, not an invented fal.ai node",
+        "uses queue.fal.run endpoint",
+        "references httpHeaderAuth credential, no API key embedded",
+        "tells user to run on one item before scaling"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "How do I call Veo 3.1 in n8n? Is there a Veo node?",
+      "expected_output": "Clarifies there is NO native Veo node; you call a broker (KIE.AI or fal.ai) via HTTP Request, and video generation is async so you must poll (createTask/generate -> poll recordInfo until state==success -> download). Points to Recipe 3.",
+      "assertions": [
+        "states no native Veo/Sora/Kling node exists",
+        "recommends HTTP Request to a broker (KIE.AI/fal.ai/Replicate)",
+        "explains async poll-and-download is required"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "My generated-video workflow finishes in 2 seconds and produces no video. What's wrong?",
+      "expected_output": "Diagnoses missing poll loop: the submit response returns a job ID, not the file. Need Get status -> If complete -> Wait -> loop -> fetch result -> download to binary. References async-job-patterns.md triage table.",
+      "assertions": [
+        "identifies missing poll loop as the cause",
+        "explains submit returns a job id not the asset",
+        "prescribes If/Wait/fetch/download fix"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "In the workflow JSON, how do I connect an OpenAI Chat Model and a Structured Output Parser to my AI Agent? My agent says it has no model.",
+      "expected_output": "Explains AI sub-nodes connect via non-main connection types: the model connects with ai_languageModel and the parser with ai_outputParser, arrow pointing FROM sub-node TO the agent, in the connections object. Shows the JSON snippet.",
+      "assertions": [
+        "uses ai_languageModel and ai_outputParser connection types",
+        "connection direction is sub-node -> agent",
+        "correct connections object nesting"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "Build a faceless YouTube short: idea in, AI script, ElevenLabs voiceover, rendered vertical video out. I'm on n8n Cloud.",
+      "expected_output": "Recipe 2: chainLlm (with lmChatOpenAi + outputParserStructured) -> ElevenLabs TTS via HTTP (api.elevenlabs.io/v1/text-to-speech/{voiceId}) -> upload audio -> Shotstack render -> poll render status -> download. Notes that on Cloud you must use a render API (no FFmpeg) and needs a public audio URL.",
+      "assertions": [
+        "uses ElevenLabs HTTP endpoint, not an invented node (or notes community node option)",
+        "uses a render API (Shotstack/Creatomate) for assembly",
+        "notes Cloud has no FFmpeg/executeCommand",
+        "includes render poll loop"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "What does it cost to make 100 AI videos with Veo via KIE.AI?",
+      "expected_output": "Does NOT fabricate a number. Explains the cost model (per-second/per-clip on the broker, plus n8n executions and any subscriptions), and directs the user to KIE.AI's current pricing page to confirm. Gives a method, not an invented figure.",
+      "assertions": [
+        "does not invent a specific price",
+        "explains the cost drivers",
+        "points to official pricing to verify"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "Give me a real n8n.io template for generating consistent character videos I can study.",
+      "expected_output": "Cites a verified template, e.g. n8n.io 11594 (Creating consistent character videos with Veo 3.1, GPT-4o, NanoBanana), and accurately notes the real stack includes KIE.AI + Blotato + Telegram. Does not invent a URL.",
+      "assertions": [
+        "URL is from verified-templates.md (real, fetched)",
+        "stack description matches the real template (includes KIE.AI/Blotato)"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "My HTTP Request expression isn't working — the field shows the literal {{ $json.status_url }} text instead of the value.",
+      "expected_output": "Identifies the value string must start with '=' to be an expression. Correct form: \"url\": \"={{ $json.status_url }}\". References workflow-json-mechanics.md expressions section.",
+      "assertions": [
+        "explains leading '=' makes a value an expression",
+        "gives corrected example"
+      ]
+    }
+  ]
+}

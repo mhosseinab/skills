@@ -1,0 +1,207 @@
+{
+  "name": "Recipe 3 — KIE.AI video (NanoBanana frame -> Veo 3.1) -> Telegram",
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "parameters": { "rule": { "interval": [ { "field": "hours", "hoursInterval": 6 } ] } },
+      "id": "33333333-0001-0001-0001-000000000001",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [200, 380]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "scenePrompt", "value": "Same character, cinematic rooftop at golden hour, 9:16", "type": "string" },
+            { "id": "a2", "name": "refImage", "value": "REPLACE_REFERENCE_IMAGE_URL", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "33333333-0002-0002-0002-000000000002",
+      "name": "Build prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [420, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.kie.ai/api/v1/jobs/createTask",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"google/nano-banana-edit\",\n  \"input\": {\n    \"prompt\": \"{{ $json.scenePrompt }}\",\n    \"image_urls\": [\"{{ $json.refImage }}\"]\n  }\n}",
+        "options": {}
+      },
+      "id": "33333333-0003-0003-0003-000000000003",
+      "name": "Create frame task",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [640, 380],
+      "credentials": { "httpBearerAuth": { "id": "REPLACE", "name": "KIE.AI bearer token" } }
+    },
+    {
+      "parameters": { "amount": 8, "unit": "seconds" },
+      "id": "33333333-0004-0004-0004-000000000004",
+      "name": "Wait frame",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [860, 380],
+      "webhookId": "wait-webhook-0003a"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.kie.ai/api/v1/jobs/recordInfo?taskId={{ $('Create frame task').item.json.data.taskId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {}
+      },
+      "id": "33333333-0005-0005-0005-000000000005",
+      "name": "Poll frame",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1080, 380],
+      "credentials": { "httpBearerAuth": { "id": "REPLACE", "name": "KIE.AI bearer token" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "id": "c1", "leftValue": "={{ $json.data.state }}", "rightValue": "success", "operator": { "type": "string", "operation": "equals" } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33333333-0006-0006-0006-000000000006",
+      "name": "Frame ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1300, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.kie.ai/api/v1/veo/generate",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prompt\": \"{{ $('Build prompt').item.json.scenePrompt }}\",\n  \"imageUrl\": \"{{ $json.data.resultUrls[0] }}\",\n  \"model\": \"veo3_1\",\n  \"aspectRatio\": \"9:16\"\n}",
+        "options": {}
+      },
+      "id": "33333333-0007-0007-0007-000000000007",
+      "name": "Create Veo job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1520, 300],
+      "credentials": { "httpBearerAuth": { "id": "REPLACE", "name": "KIE.AI bearer token" } }
+    },
+    {
+      "parameters": { "amount": 15, "unit": "seconds" },
+      "id": "33333333-0008-0008-0008-000000000008",
+      "name": "Wait video",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1740, 480],
+      "webhookId": "wait-webhook-0003b"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.kie.ai/api/v1/jobs/recordInfo?taskId={{ $('Create Veo job').item.json.data.taskId }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {}
+      },
+      "id": "33333333-0009-0009-0009-000000000009",
+      "name": "Poll video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1740, 300],
+      "credentials": { "httpBearerAuth": { "id": "REPLACE", "name": "KIE.AI bearer token" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "id": "c1", "leftValue": "={{ $json.data.state }}", "rightValue": "success", "operator": { "type": "string", "operation": "equals" } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33333333-0010-0010-0010-000000000010",
+      "name": "Video ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1960, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.data.resultUrls[0] }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "33333333-0011-0011-0011-000000000011",
+      "name": "Download video",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2180, 220]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_TELEGRAM_CHAT_ID",
+        "operation": "sendVideo",
+        "binaryData": true,
+        "additionalFields": {}
+      },
+      "id": "33333333-0012-0012-0012-000000000012",
+      "name": "Send to Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [2400, 220],
+      "credentials": { "telegramApi": { "id": "REPLACE", "name": "Telegram bot" } }
+    },
+    {
+      "parameters": {
+        "content": "## KIE.AI bearer pattern\nBoth image and video go through createTask/generate -> Wait -> recordInfo poll -> state==success. Field names (`data.taskId`, `data.state`, `data.resultUrls`) follow KIE.AI's response shape — confirm against current KIE.AI docs. Swap Telegram for Blotato to auto-publish.",
+        "height": 220, "width": 460
+      },
+      "id": "33333333-0013-0013-0013-000000000013",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [640, 600]
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": { "main": [[ { "node": "Build prompt", "type": "main", "index": 0 } ]] },
+    "Build prompt": { "main": [[ { "node": "Create frame task", "type": "main", "index": 0 } ]] },
+    "Create frame task": { "main": [[ { "node": "Wait frame", "type": "main", "index": 0 } ]] },
+    "Wait frame": { "main": [[ { "node": "Poll frame", "type": "main", "index": 0 } ]] },
+    "Poll frame": { "main": [[ { "node": "Frame ready?", "type": "main", "index": 0 } ]] },
+    "Frame ready?": {
+      "main": [
+        [ { "node": "Create Veo job", "type": "main", "index": 0 } ],
+        [ { "node": "Wait frame", "type": "main", "index": 0 } ]
+      ]
+    },
+    "Create Veo job": { "main": [[ { "node": "Wait video", "type": "main", "index": 0 } ]] },
+    "Wait video": { "main": [[ { "node": "Poll video", "type": "main", "index": 0 } ]] },
+    "Poll video": { "main": [[ { "node": "Video ready?", "type": "main", "index": 0 } ]] },
+    "Video ready?": {
+      "main": [
+        [ { "node": "Download video", "type": "main", "index": 0 } ],
+        [ { "node": "Wait video", "type": "main", "index": 0 } ]
+      ]
+    },
+    "Download video": { "main": [[ { "node": "Send to Telegram", "type": "main", "index": 0 } ]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

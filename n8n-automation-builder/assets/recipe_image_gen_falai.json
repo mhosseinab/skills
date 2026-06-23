@@ -1,0 +1,168 @@
+{
+  "name": "Recipe 1 — Image batch from Google Sheets (fal.ai + poll)",
+  "meta": { "templateCredsSetupCompleted": false },
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "11111111-0001-0001-0001-000000000001",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [220, 400]
+    },
+    {
+      "parameters": {
+        "documentId": { "__rl": true, "value": "REPLACE_SHEET_ID", "mode": "id" },
+        "sheetName": { "__rl": true, "value": "Sheet1", "mode": "list" },
+        "options": {}
+      },
+      "id": "11111111-0002-0002-0002-000000000002",
+      "name": "Get rows",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [440, 400],
+      "credentials": { "googleSheetsOAuth2Api": { "id": "REPLACE", "name": "Google Sheets account" } }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            { "id": "a1", "name": "prompt", "value": "={{ $json.prompt }}", "type": "string" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "11111111-0003-0003-0003-000000000003",
+      "name": "Build prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [660, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://queue.fal.run/fal-ai/nano-banana",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"prompt\": \"{{ $json.prompt }}\"\n}",
+        "options": {}
+      },
+      "id": "11111111-0004-0004-0004-000000000004",
+      "name": "Submit image job",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [880, 400],
+      "credentials": { "httpHeaderAuth": { "id": "REPLACE", "name": "fal.ai key (Authorization: Key ...)" } }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.status_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "11111111-0005-0005-0005-000000000005",
+      "name": "Get status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1100, 400],
+      "credentials": { "httpHeaderAuth": { "id": "REPLACE", "name": "fal.ai key (Authorization: Key ...)" } }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "loose" },
+          "conditions": [
+            { "id": "c1", "leftValue": "={{ $json.status }}", "rightValue": "COMPLETED", "operator": { "type": "string", "operation": "equals" } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "11111111-0006-0006-0006-000000000006",
+      "name": "Completed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1320, 400]
+    },
+    {
+      "parameters": { "amount": 8, "unit": "seconds" },
+      "id": "11111111-0007-0007-0007-000000000007",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [1320, 600],
+      "webhookId": "wait-webhook-0001"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Submit image job').item.json.response_url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "id": "11111111-0008-0008-0008-000000000008",
+      "name": "Fetch result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1540, 320],
+      "credentials": { "httpHeaderAuth": { "id": "REPLACE", "name": "fal.ai key (Authorization: Key ...)" } }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.images[0].url }}",
+        "options": { "response": { "response": { "responseFormat": "file" } } }
+      },
+      "id": "11111111-0009-0009-0009-000000000009",
+      "name": "Download image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1760, 320]
+    },
+    {
+      "parameters": {
+        "name": "={{ $('Get rows').item.json.prompt }}.png",
+        "driveId": { "__rl": true, "value": "My Drive", "mode": "list" },
+        "folderId": { "__rl": true, "value": "REPLACE_FOLDER_ID", "mode": "id" },
+        "options": {}
+      },
+      "id": "11111111-0010-0010-0010-000000000010",
+      "name": "Upload to Drive",
+      "type": "n8n-nodes-base.googleDrive",
+      "typeVersion": 3,
+      "position": [1980, 320],
+      "credentials": { "googleDriveOAuth2Api": { "id": "REPLACE", "name": "Google Drive account" } }
+    },
+    {
+      "parameters": {
+        "content": "## Async poll loop\nSubmit -> Get status -> Completed? --false--> Wait --> back to Get status. --true--> Fetch result -> Download -> Upload.\nfal.ai auth header: `Authorization: Key <your-key>`. Confirm the model slug and response field names against fal.ai docs.",
+        "height": 220, "width": 420
+      },
+      "id": "11111111-0011-0011-0011-000000000011",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1100, 660]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[ { "node": "Get rows", "type": "main", "index": 0 } ]] },
+    "Get rows": { "main": [[ { "node": "Build prompt", "type": "main", "index": 0 } ]] },
+    "Build prompt": { "main": [[ { "node": "Submit image job", "type": "main", "index": 0 } ]] },
+    "Submit image job": { "main": [[ { "node": "Get status", "type": "main", "index": 0 } ]] },
+    "Get status": { "main": [[ { "node": "Completed?", "type": "main", "index": 0 } ]] },
+    "Completed?": {
+      "main": [
+        [ { "node": "Fetch result", "type": "main", "index": 0 } ],
+        [ { "node": "Wait", "type": "main", "index": 0 } ]
+      ]
+    },
+    "Wait": { "main": [[ { "node": "Get status", "type": "main", "index": 0 } ]] },
+    "Fetch result": { "main": [[ { "node": "Download image", "type": "main", "index": 0 } ]] },
+    "Download image": { "main": [[ { "node": "Upload to Drive", "type": "main", "index": 0 } ]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
