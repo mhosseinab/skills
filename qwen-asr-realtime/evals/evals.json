@@ -1,0 +1,23 @@
+{
+  "skill_name": "qwen-asr-realtime",
+  "evals": [
+    {
+      "id": 0,
+      "prompt": "My macOS app uses Alibaba DashScope realtime speech recognition through a websocket. With my API key from the international (Singapore) console, requesting model paraformer-realtime-v2 returns task-failed error_code=ModelNotFound, and switching to gummy-realtime-v1 returns AccessDenied. I need live German and Spanish transcription for meetings. What's actually wrong, and what exactly should I change? Give me the corrected connection parameters and the exact session setup message to send.",
+      "expected_output": "Diagnoses region-scoped catalogs (paraformer/gummy are Beijing-only legacy), recommends qwen3-asr-flash-realtime (26 langs incl DE/ES), the /api-ws/v1/realtime?model= path on dashscope-intl, OpenAI-Beta: realtime=v1 header, and a correct session.update JSON with language hint omitted for mixed-language audio.",
+      "files": []
+    },
+    {
+      "id": 1,
+      "prompt": "Write a Cloudflare Worker that relays a websocket connection from my iOS client to Alibaba Model Studio's qwen3-asr-flash-realtime endpoint, so my DashScOPE API key stays server-side. Include the wrangler.toml. It must not hang or crash the request when the upstream refuses the connection, and I want to be able to swap the ASR model without shipping a new app build.",
+      "expected_output": "Working Worker using fetch with https:// scheme + Upgrade header (NOT wss://), OpenAI-Beta header, model as env-var-driven query param, WebSocketPair piping, try/catch returning 502, wrangler.toml with vars and secret instructions.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "write me a node script that streams a local 16khz pcm file to alibaba's realtime speech-to-text (the qwen3-asr-flash-realtime model) using my singapore api key and prints both intermediate and final transcripts as they arrive. the audio is mixed german/english btw",
+      "expected_output": "Node script with correct intl endpoint + ?model= param, Authorization + OpenAI-Beta headers, session.update with server VAD and NO language hint (mixed-language), base64 audio in input_audio_buffer.append JSON events (~3200 byte chunks, paced), parses both 'text'/'stash' intermediates and 'transcript' finals, session.finish at EOF.",
+      "files": []
+    }
+  ]
+}
