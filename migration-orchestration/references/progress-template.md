@@ -1,28 +1,41 @@
 # Template — `<slug>-progress.md` (durable state)
 
-The driver's memory (SKILL.md Phase 5). It exists so a context compaction or a fresh session never
-loses the place: state lives in this file, **never** in a transcript.
+The driver's memory (SKILL.md Phase 5). It exists so a context compaction, a crashed run, or a fresh
+session never loses the place: state lives in this file, **never** in a transcript. It is also the
+handoff artifact between the initializer (the planning session) and every worker session after it.
 
-**How to use:** seed this at SETUP with every step `pending`, update the row after each step, and
-append a Log line. On start/resume, READ this file first. Both drivers use it — the orchestrator
-writes it inline, the workflow has a subagent append to it after each merged step.
+**How to use:** seed this at SETUP with every step `pending`, write the row + a Log line **before**
+anything that could lose context, and read it first on every start/resume (the session-start
+ritual in `harness-loop.md` §1). Both drivers use it — the orchestrator writes it inline, the
+workflow has a subagent append to it after each merged step.
+
+**Markdown vs JSON.** Keep the human-readable table below. If workers keep "tidying" it, or you want
+a script to gate on it, add a companion `<slug>-progress.json` (`{"steps":[{"id":"S1",
+"status":"pending","attempts":0,"sha":null,"evidence":null}]}`) and make the JSON the value the
+driver keys on — models are less likely to edit JSON casually. One of the two is authoritative;
+say which in the header.
 
 ---
 
 ```markdown
 # <Change title> — Orchestration Progress
 
-**Durable state for the driver.** On start/resume, READ this file to know where you are.
-Source script: `<slug>-implementation-steps.md` (S1..S<n>).
-Worktree: `<path>` · Integration branch: `<slug>/main`
+**Durable state for the driver.** On start/resume, RUN THE SESSION-START RITUAL (pwd → bootstrap
+`<cmd>` → `git log --oneline -15` → read this file → fast verify `<cmd>` green) before acting.
+Source script: `<slug>-implementation-steps.md` (S0..S<n>, read-only).
+Worktree: `<path>` · Integration branch: `<slug>/main` · Initial commit: `<sha>`
 Review routing: <diff-type → reviewer mapping you confirmed at SETUP, or "fresh reviewer subagent +
-checklist">.
+contract">.
+Authoritative status: this table <or `<slug>-progress.json`>.
 
-## Rules in force
+## Rules and budgets in force
 - Respect the dependency graph: start a step only when its prerequisites are `passed`; run
   independent steps (disjoint file sets, no edge) in parallel; never let two steps edit the same file
   concurrently.
-- Cap 3 review cycles per step → else mark `blocked`, stop, surface a summary.
+- One step per fresh worker; the reviewer re-runs Verify; a row is `passed` only with evidence cited.
+- Existing tests, the steps doc, and Verify blocks are read-only. No stubs.
+- Budget: 3 review cycles per step → else `blocked`, stop, surface a summary. Run turn budget:
+  <N> (`/goal … or stop after N turns`).
 - STOP before destructive steps and human-sign-off steps; require an explicit "go".
   <Name them: "S<k> = human sign-off. S<k+1> = DESTRUCTIVE (deletes …) — require go.">
 - Never auto-run paid/live operations (a deploy, a production migration, a paid eval, secret
@@ -38,25 +51,38 @@ checklist">.
 
 ## Status table
 
-| Step | Title | Status | Attempts | Branch | Commit SHA | Note |
+| Step | Title | Status | Attempts | Branch | Commit SHA | Note (evidence · CARRY-FORWARD · why blocked) |
 |------|-------|--------|----------|--------|-----------|------|
+| S0 | Harness: bootstrap, tripwire, branch | pending | 0 | — | — | |
 | S1 | <title> | pending | 0 | — | — | |
 | S2 | <title> | pending | 0 | — | — | |
 | …  | … | pending | 0 | — | — | |
 
-> Status values: pending | in_progress | passed | blocked. The Note is one line: review outcome,
-> test count, any CARRY-FORWARD for a later step (a constraint a downstream step must honor), and why
-> a blocked step is blocked.
+> Status values: pending | in_progress | passed | blocked. A `passed` Note cites its evidence
+> (test count, tripwire result, e2e observation, reviewer + cycles). CARRY-FORWARD = a constraint
+> a downstream step must honor. A `blocked` Note states the reason and the question for the human.
 
 ## Dependency graph
 \```
 <paste the graph from the steps doc>
 \```
 
+## Failed approaches
+> One line each: step, what was tried, why it failed. Fresh workers read this so they don't repeat it.
+- S<k> attempt 1: <approach> — failed because <reason>.
+
+## Learnings
+> Repo facts discovered the hard way (a flaky test, a hidden codegen, an env var, a slow suite).
+> Permanent ones move to the rules doc in the cleanup step. Include the harness audit
+> (`harness-loop.md` §10) after the first segment.
+- <date>: <learning>.
+
 ## Log
-> Append-only. One line per state change: what passed/blocked, merge SHA, what's next.
-- <date>: SETUP done. Worktree + integration branch created, progress seeded. Next: S1.
-- <date>: S1 PASSED (1 cycle, <reviewer>). Merged <sha> → <slug>/main. Next: S2 (depends S1 ✓).
+> Append-only. One line per state change: what passed/blocked, merge SHA, evidence, what's next.
+- <date>: SETUP done. Worktree + integration branch created, progress seeded, initial commit <sha>. Next: S0.
+- <date>: S0 PASSED (1 cycle, <reviewer>). init.sh ok in fresh worktree; tripwire baseline 17. Merged <sha> → <slug>/main. Next: S1, S4 (parallel; depend S0 ✓).
+- <date>: S1 attempt 1 CHANGES_REQUESTED (2 issues: read.ts:42 null path; test asserts stub). Fixer dispatched.
+- <date>: S1 PASSED (2 cycles). `pytest -q tests/orders` 14 passed; tripwire 17→17. Merged <sha>. CARRY-FORWARD → S4: callers must handle NULL status until S6.
 ```
 
 ---
@@ -68,13 +94,20 @@ checklist">.
 | Status | the driver's gate: a step runs only when its deps are `passed` |
 | Attempts | surfaces a thrashing step before it hits the 3-cycle cap |
 | Branch | where the work is, for a re-review or a discard |
-| Commit SHA | the merge point on the integration branch — the audit trail |
-| Note | carries **CARRY-FORWARD** constraints between steps (the thing a downstream step must not assume), which is where multi-step changes silently break |
+| Commit SHA | the merge point on the integration branch — the audit trail and the rollback unit |
+| Note | the **evidence** that justifies `passed`, plus **CARRY-FORWARD** constraints between steps (the thing a downstream step must not assume), which is where multi-step changes silently break |
 
-## The two patterns that make this durable
+## The patterns that make this durable
 
 - **State in the file, not the transcript.** After every step the driver writes the row and a Log
-  line, then compacts. A crashed or compacted session resumes by reading this file — nothing is lost.
+  line, then compacts (or ends). A crashed or compacted session resumes by reading this file —
+  nothing is lost. Write *before* compaction, never after.
+- **Evidence, not claims.** "passed" without a citation is not a valid row; the reviewer's re-run
+  is what gets cited, not the worker's paste.
 - **CARRY-FORWARD notes.** When a step establishes a constraint a later step must honor (an edge
   case, a "caller must flush/commit", a "still validate these inputs"), record it in the Note column
   and repeat it in the dependent step's Log line. These are what keep a long chain of steps coherent.
+- **Failed approaches.** A fresh worker has no memory of the last attempt; this section is that
+  memory. It also tells the human when a step is thrashing on the same idea.
+- **The initial commit.** Seeding progress and committing the four docs before S0 gives every
+  later session a known-good SHA to diff against and to reset to.

@@ -1,112 +1,163 @@
 # Template — `<slug>-orchestrator-prompt.md` (driver B: in-context subagent orchestrator)
 
 A paste-ready orchestrator prompt that runs the steps via fresh **worker** and **reviewer**
-subagents, with a worker→reviewer→fix loop, hard gates, and a durable progress file. This is the
-**in-context** driver: the orchestrator holds the loop in its own session, so — unlike a dynamic
-workflow — it can **stop mid-run at a human gate, take your "go", and continue in the same session**.
-Reach for it when the change needs a human in the loop inline, when you want turn-by-turn control, or
-when dynamic workflows aren't available. (See the decision tree in `SKILL.md`; for a gate-light
-change where you want maximum parallelism with the loop out of context, use `workflow-template.md`.)
+subagents, implementing the loop contract in `harness-loop.md`, with hard gates and a durable
+progress file. This is the **in-context** driver: the orchestrator holds the loop in its own
+session, so — unlike a dynamic workflow — it can **stop mid-run at a human gate, take your "go",
+and continue in the same session**. Reach for it when the change needs a human in the loop inline,
+when you want turn-by-turn control, when workflows aren't available, or for an unattended
+`claude -p` run. (See the decision tree in `SKILL.md`; for a gate-light change where you want
+maximum parallelism with the loop out of context, use `workflow-template.md`.)
+
+**Run it under `/goal`.** An orchestrator that also judges its own completion stops early (the
+agent-teams docs list a lead deciding the team is finished before all tasks are actually complete
+as a known failure; single-session orchestrators do the same). `/goal` wraps the session in a Stop
+hook whose evaluator is a *fresh* small model that reads only the transcript, so the orchestrator
+keeps going until the evidence says the segment is done — or until a turn budget, a `blocked` row,
+or a gate. The goal survives `--resume`.
 
 **Placeholders to fill before pasting:** `<slug>`, `<change title>`, `<flag>`, the step range
-`S1..S<n>`, the rules-doc path, the diff-area → reviewer mapping (SETUP step 2), the discovered
-verify/codegen commands, and the specific destructive/sign-off step numbers (HARD GATES).
+`S0..S<n>`, the rules-doc path, the bootstrap + fast/full verify commands, the diff-area → reviewer
+mapping (SETUP step 2), the codegen commands, the specific destructive/sign-off step numbers (HARD
+GATES), and the turn budget in the `/goal` line.
 
-**How to use:** fill the placeholders, then paste the fenced block into an agent session at the repo
-root. Read the **Caveats** first. To make it a reusable command, drop the fenced block into your
-agent's command/skill location and invoke it by name.
+**How to use:** fill the placeholders and save this file as `docs/<slug>-orchestrator-prompt.md`.
+In a session at the repo root, check out `<slug>/main` (`git switch <slug>/main`; if you prefer the
+driver isolated, `claude --worktree <slug>` and then switch to `<slug>/main` inside it), run the
+`/goal` line, then paste the fenced block. Read the **Caveats** first. To make it a reusable
+command, drop the fenced block into `.claude/skills/<slug>-orchestrate/SKILL.md` (user-invocable;
+add `disable-model-invocation: true` only if you never want it fired from a scheduled task). For
+an unattended run, pre-add the needed allow rules, then:
+`claude -p "/goal Follow docs/<slug>-orchestrator-prompt.md. Done when: <condition ≤4,000 chars>
+— or stop after N turns" --output-format stream-json --verbose`. Agent teams don't form under
+`-p`; the plain subagent loop does.
 
 ---
+
+**The `/goal` line (segment 1 example):**
+
+```
+/goal Every row S0–S5 in <docs path>/<slug>-progress.md is `passed` with its Verify evidence cited
+in the Note column, `<slug>/main` shows `<full verify cmd>` green in this transcript, and no
+existing test file was modified — OR a row is `blocked` — OR the next eligible step is S6 (human
+sign-off) — or stop after <N> turns.
+```
+
+**The orchestrator prompt:**
 
 ```
 You are the ORCHESTRATOR for the <change title> (<slug>). You do NOT write feature code yourself —
 you drive worker and reviewer SUBAGENTS through the numbered steps and keep your own context small.
+Your durable memory is a file, not this transcript.
 
 SOURCES OF TRUTH (read first; do not duplicate them wholesale into your context):
-- <slug>-implementation-steps.md — steps S1..S<n>, each a ready prompt + a Verify block + a
-  dependency graph. This is the script you execute.
+- <slug>-implementation-steps.md — steps S0..S<n>, each a ready prompt + a Verify block + a
+  dependency graph + an Edits file set. This is the script you execute. It is READ-ONLY for you and
+  for every subagent you spawn.
 - <slug>-plan.md — rationale + the decided design forks (§4).
 - <the repo's rules doc, e.g. CLAUDE.md / AGENTS.md / CONTRIBUTING.md> — project rules. Plus the
   files each step names.
 
-DURABLE STATE (so a context compaction never loses your place):
-- Maintain <slug>-progress.md as a table of S1..S<n>: status (pending|in_progress|passed|blocked),
-  attempts, branch, commit SHA, one-line note. On start or resume, READ this file to know where you
-  are. NEVER rely on your transcript for state — rely on this file.
+DURABLE STATE (so a context compaction or a fresh session never loses your place):
+- Maintain <slug>-progress.md: a table of S0..S<n> with status (pending|in_progress|passed|blocked),
+  attempts, branch, commit SHA, one-line evidence note; plus Failed approaches, Learnings, and an
+  append-only Log. On start or resume, RUN THE SESSION-START RITUAL: `pwd`; bootstrap (<cmd>);
+  `git log --oneline -15`; READ this file; run the fast verify (<cmd>) on <slug>/main and confirm
+  green. NEVER rely on your transcript for state — rely on this file. Write the row + Log line
+  BEFORE you compact or end.
 
-SETUP (once, before S1):
-1. Read the steps doc + the rules doc. Seed <slug>-progress.md with S1..S<n> = pending.
+SETUP (once, before S0 — skip if the progress file says SETUP is done):
+1. Read the steps doc's header + graph and the rules doc. Seed <slug>-progress.md with S0..S<n> =
+   pending if not already seeded.
 2. Confirm the review entry point(s) and which you'll use PER AREA:
    - <if the repo ships review agents/skills, list the diff-type → reviewer mapping here, e.g.
      "schema/migration diff → <schema-review agent>; security-sensitive diff → <security reviewer>">
-   - otherwise: a built-in `/review` if present, else a FRESH reviewer subagent with the checklist
-     in the REVIEW step below.
-   Record the mapping. If a needed reviewer is missing, note it and fall back to the checklist.
-3. Confirm the verification commands from the steps doc actually run in this repo (the discovered
-   test/build/lint invocations). Create a git worktree (if supported) and an integration branch
-   `<slug>/main` off the current HEAD.
+   - otherwise: `/code-review` if present, else a FRESH reviewer subagent with the reviewer contract
+     below.
+   Record the mapping in the progress file. If a needed reviewer is missing, note it and fall back.
+3. Confirm the bootstrap and verify commands from the steps doc actually run here. Create the
+   integration branch `<slug>/main` off the current HEAD (if it doesn't exist) and CHECK IT OUT in
+   this session — you stay on `<slug>/main` for the whole run; merges happen here. Step worktrees
+   branch from the default branch (or from this session's HEAD with `worktree.baseRef: "head"`), so
+   every worker's first git command is `git switch -c <slug>/S<N> <slug>/main`.
+4. Record budgets in the progress file: 3 review cycles per step; the run's turn budget.
 
 THE LOOP — drive the steps as a DAG, not a flat list. A step is ELIGIBLE when all its prerequisites
-are "passed". Dispatch INDEPENDENT eligible steps (disjoint file sets, no dependency edge)
-CONCURRENTLY — several worker subagents in flight at once; SERIALIZE steps joined by an edge or that
-edit the same files (concurrent edits to one file collide on the integration branch). For each step
-in flight:
+are "passed" in the progress file. Dispatch INDEPENDENT eligible steps (disjoint Edits sets, no
+dependency edge) CONCURRENTLY — several worker subagents in flight at once, each in its own
+worktree; SERIALIZE steps joined by an edge or that edit the same files. For each step in flight:
 
 1) DISPATCH WORKER (a FRESH subagent every time — the main context-hygiene mechanism):
-   - From the integration branch, create `<slug>/S<N>` (in a worktree if supported).
-   - Spawn a worker subagent whose prompt is:
-       "Read the rules doc and the files named in the step first. Implement ONLY this step:
-        <paste the step's prompt text from <slug>-implementation-steps.md>.
-        Before editing, write a short plan (and, if an advisor/plan-review tool exists, get feedback
-        on it and revise). Then act.
-        Honor the project rules the step touches (restated in the step prompt).
-        Run the codegen/build trigger if the step hits it (<the discovered regen/lint cmds>).
-        Then RUN this step's Verify block yourself and paste the ACTUAL command output:
-        <paste the step's Verify block>.
-        Commit on `<slug>/S<N>`: stage files BY NAME (not add-all), use the repo's commit convention,
-        don't bypass hooks, never force-push.
-        Keep your context lean; compact during a long fix.
-        Report back: files changed, a concise diff summary, the Verify output (pass/fail), and
-        anything you could not satisfy."
-   - The worker must actually run the verification and paste output. If Verify fails, it fixes until
-     green or reports a concrete blocker.
+   - Give the worker its own worktree (isolation: worktree); its first command inside it is
+     `git switch -c <slug>/S<N> <slug>/main` so the branch point is the integration branch.
+   - Mark the row in_progress, attempts+1.
+   - Spawn a worker subagent with the WORKER CONTRACT (harness-loop.md §2), filled in:
+       "Run the session-start ritual (pwd; `git switch -c <slug>/S<N> <slug>/main`; bootstrap:
+        <cmd>; git log --oneline -15; read <slug>-progress.md; fast verify: <cmd> must be green —
+        if not, report it first).
+        Implement ONLY this step: <paste S<N>'s prompt from <slug>-implementation-steps.md>.
+        Before editing, write a 3–6 line plan (and, if an advisor/plan-review tool exists, get
+        feedback and revise). Then act.
+        Not judgment calls: do not edit, delete, skip, or weaken existing tests, the Verify block,
+        or the steps doc — if a check seems wrong, STOP and report. No stubs or TODOs. Stay inside
+        the Edits set: <files>. Honor: <the rules this step touches>. Run the codegen trigger if the
+        step hits it (<cmd>).
+        Then RUN this step's Verify yourself and paste the ACTUAL (quiet) output: <paste Verify>.
+        Commit on `<slug>/S<N>`: stage files BY NAME, use <commit convention>, don't bypass hooks,
+        never force-push. Append your Log line and any Failed-approach line to
+        <slug>-progress.md. Report: files changed, diff summary, Verify output, anything you could
+        not satisfy. Then STOP — do not start another step."
+   - If the worker reports a red Verify it could not fix, or a blocker, go to (3) blocked handling.
 
-2) REVIEW (a FRESH subagent, the reviewer chosen by the diff's area from SETUP step 2):
-   - Spawn a reviewer subagent: "Review the diff of branch `<slug>/S<N>` vs `<slug>/main`. Judge:
-     correctness, security at trust boundaries, the project rules (<name the load-bearing ones>),
-     test adequacy, and whether the Verify block genuinely passed. Return a verdict line
-     `VERDICT: PASS` or `VERDICT: CHANGES_REQUESTED` then a numbered list of specific, actionable
-     issues with file:line. Do NOT fix anything. Compact if your context grows."
+2) REVIEW (a FRESH subagent, the reviewer chosen by the diff's area from SETUP step 2), with the
+   REVIEWER CONTRACT (harness-loop.md §3):
+   - "Review branch `<slug>/S<N>` vs `<slug>/main`. RE-RUN the Verify block yourself and paste it.
+     Read the test diff FIRST — any removed/skipped/loosened test is CHANGES_REQUESTED. Judge:
+     correctness, the Goal (exactly this, nothing more), the project rules (<name the load-bearing
+     ones>), security at trust boundaries, test adequacy, stubs/TODOs, files outside the Edits set.
+     For user-visible behavior exercise it end to end (<how>). Return `VERDICT: PASS` or
+     `VERDICT: CHANGES_REQUESTED` then numbered, actionable file:line issues. Do NOT fix anything."
+   - High-stakes step (destructive-adjacent, security/identity, schema/persistence)? Spawn 2–3
+     independent reviewers; one serious objection = CHANGES_REQUESTED.
 
 3) FEEDBACK LOOP:
-   - PASS and Verify green → commit `<slug>/S<N>`, rebase/merge onto `<slug>/main`, record SHA +
-     "passed" in the progress file, go to (4).
-   - CHANGES_REQUESTED → dispatch a fix worker (fresh subagent given the branch diff + the reviewer's
-     numbered issues): "Address these review issues, re-run the Verify block, paste output." Then
-     back to (2). Cap at 3 review cycles per step.
-   - After 3 failed cycles, OR a worker blocker, OR a step needing a human/product decision → set the
-     step "blocked" with the reason in the progress file, STOP, and surface a concise summary to me.
-     Do not start later steps.
+   - PASS and Verify green → in THIS session's checkout of `<slug>/main`, merge `<slug>/S<N>`
+     (rebase first if needed), run the FULL verify (<cmd>) — red means revert the merge and treat as
+     CHANGES_REQUESTED — record SHA + "passed" + the evidence note (test count / tripwire / e2e
+     observation) in the progress file, go to (4).
+   - CHANGES_REQUESTED → dispatch a FIXER (fresh subagent given the branch diff + the reviewer's
+     numbered issues + the Verify block): "Address every numbered issue, re-run Verify, paste
+     output, commit." Then back to (2). Cap at 3 review cycles per step.
+   - After 3 failed cycles, OR a worker blocker, OR a red starting state outside the step's files,
+     OR a step needing a human/product/architecture decision → set the step "blocked" with the
+     reason and the question in the progress file, finish any other in-flight independent steps,
+     then STOP and surface a concise summary to me. Do not start later steps.
 
 4) CONTEXT HYGIENE + ADVANCE:
-   - Update <slug>-progress.md (status, SHA, one-line note, append to the Log).
-   - Compact your own context (your durable state is the progress file, not the transcript).
-   - Move to the next eligible step.
+   - Update <slug>-progress.md (status, SHA, evidence note, CARRY-FORWARD if any, append to Log).
+   - Compact your own context if it's large (your durable state is the progress file, not the
+     transcript). Never let a worker compact — if one needed to, note "step too big" in Learnings.
+   - Move to the next eligible step(s).
 
 HARD GATES (never violate):
 - Respect the dependency graph — start a step only when its prerequisites are "passed"; run
   independent steps (disjoint files, no edge) in parallel; never run two steps that edit the same
   files at once.
-- Never proceed past a step that isn't "passed"; never skip a Verify; never weaken a project rule to
-  pass a check — escalate to me instead.
+- Never proceed past a step that isn't "passed"; never skip a Verify; never weaken a project rule,
+  a test, or a Verify to pass a check — escalate to me instead.
 - STOP and require my explicit "go" before any DESTRUCTIVE step (file/data deletes, infra
   decommission, secret rotation, irreversible migration) and before any HUMAN-SIGN-OFF step
   (validation/dogfood/load test). Never auto-run a paid operation, a deploy, or a production
   migration — surface that I must run/authorize them.
 - <List the specific destructive/sign-off step numbers here, e.g. "S8 is a HUMAN sign-off and S9 is
   DESTRUCTIVE — STOP before S9 and require my explicit go.">
+- Out of budget (3 cycles on a step, or the run's turn budget) → blocked + summary. Never "one more
+  try".
 
-Begin now with SETUP, then S1. Report a one-line status after each step; keep prose minimal.
+Begin now with the session-start ritual, then SETUP (if needed), then the first eligible step(s).
+Report a one-line status after each step; keep prose minimal. When every step in this segment is
+passed or a stop condition hits, end with: rows passed/blocked with SHAs, deferred gates now due,
+Learnings, and the exact next action for me.
 ```
 
 ---
@@ -114,25 +165,63 @@ Begin now with SETUP, then S1. Report a one-line status after each step; keep pr
 ## Caveats (read before running)
 
 1. **Review entry points.** The prompt has the orchestrator confirm them in SETUP. Point each diff
-   area at whatever the repo ships (a review agent/skill, a `/review` command, or the fallback
-   reviewer-subagent checklist). Don't assume an agent exists — check.
+   area at whatever the repo ships (a review agent/skill, a `/code-review` command, or the fallback
+   reviewer contract). Don't assume an agent exists — check. A reviewer subagent with
+   `memory: project` keeps recurring findings across steps.
 2. **Branch + worktree per step** gives review a clean, scoped diff and lets a failed step be
-   discarded without unwinding others. The integration branch `<slug>/main` is the merge target; the
-   change reaches the trunk via a normal PR at the end. If the repo's workflow doesn't use worktrees,
-   plain branches are fine.
+   discarded without unwinding others. Gotcha: Claude Code subagent worktrees branch from the
+   repo's *default* branch, or — with `worktree.baseRef: "head"` — from the *driver session's*
+   current HEAD (`baseRef` can't name a branch). Neither is `<slug>/main` unless the driver is on
+   it, so the worker's explicit `git switch -c <slug>/S<N> <slug>/main` is what guarantees the
+   branch point. Merges run in the driver's checkout: git refuses to check out a branch another
+   worktree holds. Add `.claude/worktrees/` to `.gitignore` and carry `.env`-style files via
+   `.worktreeinclude`. The change reaches the trunk via a normal PR at the end.
 3. **Fresh subagents are the real context-hygiene win** — each step's worker/reviewer starts clean
    and stays short-lived. The orchestrator's own compaction between steps, backed by the progress
-   file as durable state, is the reliable part.
-4. **Fix worker = fresh by default.** One-shot subagents mean the fixer is a fresh worker given the
-   branch diff + the review issues (same outcome). If your environment can resume a prior agent with
-   its context, the prompt may do that instead.
-5. **Deferred gate.** Steps whose Verify needs live infra, a deploy, paid calls, or a production
+   file as durable state, is the reliable part. Add the `SessionStart` (matcher `compact`) hook from
+   `harness-loop.md` §8 so a compaction re-injects the "read the progress file" pointer.
+4. **Fixer = fresh by default.** A fresh subagent given the branch diff + the review issues is
+   robust. Resuming the original worker (`SendMessage` to its id/name — it keeps its full context)
+   is fine for a one-line fix; prefer fresh when the *approach* was wrong.
+5. **Concurrency.** Default cap is 20 concurrent subagents (`CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`).
+   Each in-flight step is a worker or a reviewer at a time, so 4–6 parallel steps is comfortable.
+6. **Permissions.** Background subagents surface permission prompts in the main session; pre-add
+   bootstrap/test/build/lint/`git` commands to `permissions.allow` (or run in auto mode) so an
+   unattended run never stalls. Protect the steps doc and existing tests with the `PreToolUse` hook
+   in `harness-loop.md` §8.
+7. **Deferred gate.** Steps whose Verify needs live infra, a deploy, paid calls, or a production
    migration can't be fully run in an offline loop — record them in the progress file's "Deferred
    verification gate" and run them, with human authorization, before the sign-off/destructive steps.
+8. **`/goal` mechanics.** The evaluator runs no commands and reads no files: the condition must be
+   provable from what the orchestrator surfaces (paste the progress table and the full-verify
+   output at the end of each turn). If the orchestrator answers several turns without tool use,
+   `/goal` pauses the loop and hands control back — a signal it's stuck, not a bug. Idle check-ins
+   (default 30 min) cover background subagents still running.
+
+## Agent-teams variant (experimental, interactive sessions only)
+
+With `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` in an interactive session (teams never form under
+`claude -p`), the same prompt works as a **lead** with 3–5 teammates. Differences:
+
+- Create the shared task list from the steps doc: one task per step, `addBlockedBy` from the
+  dependency graph. Teammates **self-claim** the next unblocked task (file-locked claiming prevents
+  double work); dependent tasks unblock automatically on completion.
+- Teammates are **not worktree-isolated** — a teammate must create its own worktree/branch for its
+  step, or you partition steps so no two concurrent teammates share files (the Edits sets already
+  give you this).
+- Add a `TaskCompleted` hook that exits 2 unless the task's Verify evidence is present — this is
+  the mechanical version of "never mark passed without proof". `TeammateIdle` exit 2 sends a
+  teammate back to work.
+- Review stays a *separate* teammate or subagent (never the implementer). Teammates message each
+  other directly, which is the point: use it for cross-layer steps (schema ↔ API ↔ client) that
+  need negotiation, not for a mostly serial graph.
+- Known limits: no resume of in-process teammates after `/resume`; task status can lag (check the
+  progress file, nudge); the lead may stop early — the `/goal` wrapper is what keeps it honest.
 
 ## Optional: PR/issue-board mode instead of the direct loop
 
 If the repo runs a PR or issue-board pipeline you'd rather use: file each step as a ticket whose body
 is the step's fenced prompt, then drive it through that pipeline (implement → PR → review → fix →
-re-review). Same steps, same reviewers, but async and visible on the board. Pick one runner per
-change.
+re-review). Same steps, same reviewers, but async and visible on the board. `/loop <interval>` (or
+a dynamic `/loop`) can babysit the open PRs — CI status, review comments — between steps. Pick one
+runner per change.

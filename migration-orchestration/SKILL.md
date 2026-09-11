@@ -1,297 +1,321 @@
 ---
 name: migration-orchestration
-description: >-
-  Plan and orchestrate a LARGE, multi-step, multi-PR change in any codebase as a Claude Code
-  dynamic workflow. Produces four hand-off documents — a plan (the *why*), independently
-  verifiable step-by-step prompts (the *how*), a driver guide (a dynamic workflow OR an in-context
-  subagent orchestrator, chosen by a decision tree), and a durable progress tracker. It discovers
-  the target repo's own conventions at runtime (rules doc, build/test/lint commands, CI, codegen,
-  review agents, branch/commit style), so it adapts to any stack. Use this whenever the user wants
-  to scope, plan, sequence, de-risk, parallelize, or orchestrate a migration, refactor,
-  decommission, re-architecture, schema change, dependency upgrade, or any multi-step feature too
-  big for one PR — e.g. "plan the X migration", "how do we move Y off the server", "break this
-  refactor into reviewable steps", "turn this into a workflow", "give me an execution plan with
-  subagents", "stage the rollout for Z" — even if they never say "orchestrate" or "migration". Do
-  NOT use it for a one-PR change (edit directly) or for executing one already-written step.
+description: "Plan and orchestrate a large multi-step, multi-PR change — migration, refactor, decommission, schema change, dependency upgrade, or a greenfield build too big for one PR — as an agent harness loop: ordered, independently verifiable steps driven by a fresh-context worker → independent reviewer → fix loop with durable file-based state. Picks the driver (Claude Code dynamic workflow, in-context subagent orchestrator under /goal, or a /batch sweep) by decision tree and discovers the repo's own bootstrap/test/lint/CI/worktree conventions at runtime. Use for 'plan the X migration', 'break this refactor into reviewable steps', 'turn this into a workflow', 'run this as a loop overnight'. Not for a one-PR change or for executing one already-written step."
 ---
 
 # Migration & Refactor Orchestration
 
 Large changes succeed when they are **planned as a sequence of small, independently verifiable
-steps** and **executed through a worker → reviewer → fix loop** backed by a **durable progress
-file** — not when one agent tries to land a giant diff. This skill turns that method into four
-hand-off documents plus a runnable driver, so a migration becomes reviewable, resumable, and
-partly parallel.
+steps** and **executed through a fresh-context worker → independent reviewer → fix loop** whose
+**state lives in a file, not a transcript**. This skill turns that method into four hand-off
+documents plus a runnable driver, so a big change becomes reviewable, resumable, partly parallel.
 
-Your output is **planning documents + a driver**, never hand-written production code. You write the
-spec; the worker/reviewer subagents (a dynamic workflow, or an in-context orchestrator) write and
-verify the code against it.
+Your output is **planning documents + a driver**, never hand-written production code. Workers and
+reviewers (a dynamic workflow, an in-context orchestrator, or a `/batch` sweep) write and verify
+the code against your spec.
 
-Two ideas carry the whole method — every rule below exists to protect one of them:
+Three ideas carry the method — every rule below protects one of them:
 
-- **Standalone, independently verifiable steps.** Each step lands, verifies, and commits on its
-  own. This is what makes review, rollback, and parallel attempts cheap. If a step can't be
-  verified without the next one, the split is wrong.
-- **State lives in a file, not a transcript.** The progress tracker is the source of truth, so a
-  run resumes — and a *fresh* session picks up — without losing its place.
+- **Standalone, independently verifiable steps.** Each step lands, verifies and commits on its
+  own. If a step cannot be verified without the next one, the split is wrong.
+- **State lives in a file, not a transcript.** The progress file is the source of truth; a fresh
+  session picks up from it. Prefer a **context reset** (new worker + the file) over compaction —
+  models lose coherence as context fills and wrap up early.
+- **The doer never grades its own work.** Agents skew positive, declare victory early, leave
+  stubs. A step is done when an *independent* check re-ran the Verify block and saw real evidence.
+  "Should pass" is not a result; no rule, test or Verify is ever weakened to produce one.
 
 ## Use this when / don't
 
-**Use it when the user wants to:**
+**Use it** to plan or scope a large change, break one into ordered reviewable steps, get a
+workflow / subagent / loop execution plan (including unattended runs), or backfill prompts, a
+driver or a tracker onto an existing plan.
 
-- plan or scope a large change — "plan the X migration", "re-architect Y", "decommission Z";
-- break a change into ordered, reviewable, independently verifiable steps;
-- get a workflow / subagent execution plan for a multi-step change;
-- backfill a plan that already exists but lacks per-step prompts, a driver, or a progress tracker.
+**Don't use it** for a one-PR change (edit directly) or for *running* one already-written step.
+One mechanical transformation over many files with no ordering ("convert 400 components to TS")
+needs no step plan — see `/batch` in the decision tree.
 
-**Don't use it for:** a one-PR change (edit directly), or *running* a single already-written step.
+## The four deliverables
 
-## What you produce — the four deliverables
-
-Write these to the repo's design-doc location, resolved deterministically: **`docs/` if it exists →
-else the directory holding the rules doc (next to `CLAUDE.md` / `CONTRIBUTING.md`) → else a new
-`docs/` at the repo root.** Name them after the change. `<slug>` = a short kebab id, e.g. `pg-partitioning`,
-`auth-extraction`, `react-18-upgrade`.
+Write to the repo's design-doc location: **`docs/` if it exists → else next to the rules doc
+(`CLAUDE.md` / `AGENTS.md` / `CONTRIBUTING.md`) → else a new `docs/`.** `<slug>` = a short kebab
+id (`pg-partitioning`, `auth-extraction`).
 
 | File | Role | Holds |
 |---|---|---|
-| `<slug>-plan.md` | **the why** | rationale, honest scope, current state (verified, `file:line`), target architecture, design forks resolved up front, phased rollout, decommission checklist, risks/rollback, acceptance criteria |
-| `<slug>-implementation-steps.md` | **the how** | ordered `S1..Sn`, each a *standalone, independently verifiable* change with a Goal, a Depends-on, a paste-ready **prompt**, and a real **Verify block**; plus a dependency graph and the project rules every prompt restates |
-| `<slug>-workflow.md` **or** `<slug>-orchestrator-prompt.md` | **the driver** | how to run the steps — a **dynamic workflow** (segmented at every gate) or an **in-context subagent orchestrator** (inline gates, turn-by-turn); pick via the decision tree below |
-| `<slug>-progress.md` | **durable state** | the `S1..Sn` status table (status/attempts/branch/SHA/note), rules in force, deferred gates, dependency graph, append-only log |
+| `<slug>-plan.md` | **the why** | rationale, scope + boundary, current state (verified `file:line`), harness facts, target architecture, design forks resolved, phased rollout, decommission checklist, risks/rollback, acceptance criteria with evidence |
+| `<slug>-implementation-steps.md` | **the how** | ordered `S0..Sn` (S0 = harness), each with Goal, Depends-on, **Files**, a paste-ready prompt, a real Verify block; the dependency graph; the rules prompts restate. **Read-only for workers.** |
+| `<slug>-workflow.md` **or** `<slug>-orchestrator-prompt.md` | **the driver** | how to run the steps — a **dynamic workflow** (segmented at every gate) or an **in-context orchestrator** (inline gates, under `/goal`) — implementing the loop contract |
+| `<slug>-progress.md` | **durable state** | `S0..Sn` status table (status/attempts/branch/SHA/evidence note), rules + budgets, deferred gates, graph, failed approaches, learnings, append-only log |
 
-Each deliverable has an annotated, fill-in template under `references/`. **Read the matching
-template before you write that file** — they carry detail kept out of this overview:
+Templates under `references/` — **read the matching one before writing each file**:
 
-- `references/plan-template.md`
-- `references/steps-template.md`
-- `references/workflow-template.md` — driver A: dynamic workflow
-- `references/orchestrator-template.md` — driver B: in-context subagent orchestrator
-- `references/workflow-patterns.md` — fan-out → refute → synthesize briefs for the grounding & planning phases
-- `references/progress-template.md`
+- `references/harness-loop.md` — **the loop contract** every driver implements: roles,
+  session-start ritual, worker/reviewer/fixer contracts, evidence rules, state handoff, budgets and
+  stop conditions, hook recipes, unattended runs, harness audit. **Read before Phase 4.**
+- `references/plan-template.md` · `references/steps-template.md` · `references/progress-template.md`
+- `references/workflow-template.md` (driver A) · `references/orchestrator-template.md` (driver B,
+  `/goal`, agent-teams variant)
+- `references/workflow-patterns.md` — fan-out → refute → synthesize briefs for grounding/planning
 
 ## Operating procedure
 
-Work top-down. Each phase names what to **Do**, **How** (the tools/subagents to reach for), and the
-**Done-when** bar that gates moving on. Don't advance on a half-finished phase: a vague plan
-produces vague steps, and the cost compounds at every layer below it.
+Work top-down; each phase has a **Done-when** bar. Don't advance on a half-finished phase — the
+cost compounds below it. Phases 0–5 are the **initializer session**; every later worker session
+boots from the files with zero history.
 
 ### Phase 0 — Confirm the change in one breath (with the human)
 
-**Do:** state, in 2–3 sentences, the end state, *why now*, and — critically — an explicit *"what
-does NOT change"* boundary. Resolve anything genuinely ambiguous, and escalate any
-product/irreversible call, to the user **now**, not mid-build.
-**How:** ask the user directly when scope, target, or a fork is unclear — guessing here is the
-expensive mistake. A good boundary line spends as much ink on what stays as on what moves.
-**Done when:** you can name the end state and the boundary in one breath, and no product or
-irreversible fork is still open in your head.
+State the end state, *why now*, and an explicit **"what does NOT change"** boundary in 2–3
+sentences. Resolve ambiguity and escalate product/irreversible calls **now**, not mid-build.
+**Done when** you can say the end state and boundary in one breath and no fork is open.
 
-### Phase 1 — Discover the repo's conventions (once, up front)
+### Phase 1 — Discover the repo's conventions and its harness
 
-This is the phase that replaces hard-coded, project-specific knowledge — it's what lets the
-generated docs stand alone for a worker that has only the repo + the docs.
-**Do:** detect, from the real source (never assumption):
+This replaces project-specific knowledge and decides how much *mechanical* backpressure the loop
+gets. Detect from the real source, never assumption:
 
-- **Rules doc / invariants** — `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `CONTRIBUTING.md`, `docs/`
-  architecture notes, `ADR/`. These carry the "must not break" rules.
-- **Build / test / lint / typecheck commands** — `package.json` scripts,
-  `Makefile`/`Justfile`/`Taskfile`, `pyproject.toml`, `Cargo.toml`, `go.mod`, `build.gradle`, and
-  the **CI workflow** (`.github/workflows/`, `.gitlab-ci.yml`, `.circleci/`). CI is the most
-  reliable list of "what must pass". Record the exact invocations.
-- **Codegen / generated artifacts** — anything a change must regenerate and commit (protobuf, ORM
-  migrations, GraphQL/OpenAPI types, project files). A step touching the source MUST run the regen.
-- **Review setup** — review subagents/skills/commands, `CODEOWNERS`, PR templates.
-- **Branch / commit / PR conventions** — Conventional Commits? a trailer? squash vs merge? trunk
-  vs integration-branch? a PR/issue board?
-- **Flag / rollout mechanism** — feature flags, config gates, env switches, expand-contract
-  patterns: how this repo ships risky changes dark and rolls back.
-
-**How:** a few `ls`/`cat`/glob calls, or fan out parallel read-only `Explore` subagents when the
-surface is wide (more than ~3 distinct areas, or a large or unfamiliar repo). Concrete starting probes:
+- **Rules doc / invariants** — `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `CONTRIBUTING.md`,
+  `docs/`, `ADR/`. Quote the relevant subset into the steps doc.
+- **Bootstrap** — how a fresh checkout/worktree becomes runnable (install, `.env` /
+  `.worktreeinclude`, services, seed data). No single command? S0 creates one.
+- **Build / test / lint / typecheck** — scripts, task runners, and the **CI workflow** (the most
+  reliable "what must pass"). Record exact invocations; split the **fast subset** (loop) from the
+  **full suite** (merge gate). A repo `/verify` or `/run` recipe is authoritative.
+- **Mechanical guardrails** — linters, custom rules, pre-commit, `.claude/settings.json` hooks. If
+  the change's key invariant has no mechanical check, S0 adds a **tripwire** (grep-test or lint).
+- **Codegen / generated artifacts** — a step touching the source MUST run the regen.
+- **Review setup** — `.claude/agents/`, review skills/commands, `CODEOWNERS`, PR templates.
+- **Branch / commit / PR conventions**, worktree setup (`.claude/worktrees/`, `worktree.baseRef`).
+- **Flag / rollout mechanism** — how this repo ships dark and rolls back.
+- **Runtime observability** — how a worker proves behavior end to end (dev server + `curl`,
+  browser, CLI, logs).
 
 ```bash
-ls CLAUDE.md AGENTS.md .cursorrules CONTRIBUTING.md 2>/dev/null   # rules docs
-ls -d docs ADR adr .github/workflows 2>/dev/null                  # design docs + CI
-cat package.json 2>/dev/null | jq -r '.scripts'                   # JS/TS commands
-cat Makefile Justfile Taskfile.yml 2>/dev/null                    # task runners
-sed -n '1,80p' .github/workflows/*.y*ml 2>/dev/null               # the real "what must pass"
+ls CLAUDE.md AGENTS.md .cursorrules CONTRIBUTING.md 2>/dev/null
+ls -d docs ADR adr .github/workflows .claude/agents 2>/dev/null
+cat package.json 2>/dev/null | jq -r '.scripts'; cat Makefile Justfile Taskfile.yml 2>/dev/null
+sed -n '1,80p' .github/workflows/*.y*ml 2>/dev/null
+cat .worktreeinclude .claude/settings.json 2>/dev/null; git log --oneline -15
 ```
 
-**Done when:** you have written down the exact build/test/lint commands, the rules subset the
-change touches, the codegen triggers, the review entry points, and the flag mechanism — ready to
-paste into the docs. If the repo genuinely lacks something (no test suite), record that and plan
-Verify around what exists (a build, a smoke run) rather than inventing checks.
+**The greenfield case is a finding, not an exception.** No test command, lockfile or CI → say so
+in the plan and make **establishing the toolchain the S0**. Until it lands, the only honest
+Verify is a build or a file-existence check. Never write a Verify against a command the repo
+will not have by that step.
+
+**Done when** the bootstrap, fast + full verify, lint, codegen commands, the rules subset, the
+guardrails (+ tripwire), review entry points, flag mechanism and e2e method are written down.
 
 ### Phase 2 — Write the plan (`<slug>-plan.md`)
 
-**Do:** capture the *why*. Ground EVERY current-state claim in real code with `file:line` anchors —
-never plan against memory; wrong "today" facts poison every downstream step. Surface the genuine
-design forks and **resolve them now**, escalating product/irreversible calls to the user.
-**How:** read `references/plan-template.md` and fill it. If you assert "X lives in Y", open Y and
-confirm. For a wide surface, run `workflow-patterns.md` Pattern 1 (ground current state) and
-Pattern 2 (draft from several angles).
-**Done when:** the current-state table is verified (not guessed), every fork in §4 is decided, and
-the phased rollout puts destructive / sign-off work last.
+Ground EVERY current-state claim in real code with `file:line` — never from memory. Surface the
+real design forks and **resolve them now**. Be ambitious on *product* scope, light on
+implementation detail — early technical over-specification cascades into wrong steps. Wide
+surface? `workflow-patterns.md` Patterns 1–2. **Done when** §2 is verified, every §4 fork is
+decided, and the rollout starts with the harness phase and ends with destructive/sign-off work.
 
 ### Phase 3 — Decompose into standalone, verifiable steps (`<slug>-implementation-steps.md`)
 
-**Do:** turn the plan into ordered `S1..Sn`, each landing, verifying, and committing on its own.
-Give each step a Goal, a Depends-on, a paste-ready prompt, and a real Verify block. Draw an explicit
-**dependency graph**; keep behavior-changing steps behind a **flag/config** so early steps ship
-dark (if the repo
-has no flag mechanism, dark-shipping reduces to **additive-only** changes that stay inert until a
-later step wires them — don't invent a flag framework); put **destructive** and **human-sign-off**
-steps **last**.
-**How:** read `references/steps-template.md` (it has the step shape + worked examples). The
-dependency graph doubles as the parallelism plan: steps with no edge between them and disjoint file
-sets run concurrently — so declare each step's file set, make real edges explicit, and don't invent
-false edges that needlessly serialize. Validate the graph with `workflow-patterns.md` Pattern 3.
-**Done when:** every step's Verify can run without the next step; each prompt restates only the
-rules it touches and names the files to read; the graph has no missing edges and no same-file
-overlap left unordered. (See the worked step below for the bar.)
+Ordered `S0..Sn`, each landing, verifying and committing on its own. **S0 is the harness step**
+(bootstrap script, tripwire, integration branch). Each step: Goal, Depends-on, **declared file
+set**, paste-ready prompt, real Verify. Draw the **dependency graph** (it doubles as the
+parallelism plan — disjoint files + no edge = concurrent); ship early steps dark behind a flag
+(no flag mechanism → additive-only changes, don't invent a framework); destructive and sign-off
+steps **last**. Size each step for **one fresh worker session**. Validate with Pattern 3.
+**Done when** every Verify runs without the next step; every prompt names files to read, restates
+only its rules, and says what is forbidden; every Verify is quiet exact commands + expected
+results (fast in the loop, full at merge, e2e for user-visible behavior) that a stub or an edited
+test cannot satisfy; no missing edges, no unordered same-file overlap.
 
 ### Phase 4 — Choose and write the driver
 
-**Do:** pick the execution approach with the decision tree below, then write the matching driver
-doc, wired to the review/verify specifics from Phase 1.
-**How:** read `references/workflow-template.md` (dynamic workflow) or
-`references/orchestrator-template.md` (in-context orchestrator). Segment the steps at every gate.
-**Done when:** the driver names the integration branch, the per-area reviewer, the verify commands,
-and exactly where each human/destructive gate falls.
+Read `references/harness-loop.md`, pick via the decision tree, write the matching driver doc wired
+to Phase 1's specifics; segment at every gate. **Done when** the driver names the integration
+branch, bootstrap, per-area reviewers, fast/full verify, budgets, stop conditions, and every gate.
 
 ### Phase 5 — Seed progress and hand off (`<slug>-progress.md`)
 
-**Do:** seed the progress file with `S1..Sn = pending` (status values: `pending | in_progress |
-passed | blocked`) and the dependency graph, so a run — and a
-later session — picks up from the file, never a transcript.
-**How:** read `references/progress-template.md` and fill it.
-**Done when:** the four docs are internally consistent (same slug, same step ids, same dependency
-graph), and you can hand the user a 3-line summary + how to start. For a workflow, they launch the
-first segment with `ultracode:` / "use a workflow"; for the orchestrator, they paste its prompt
-into a session.
+Seed `S0..Sn = pending` (`pending | in_progress | passed | blocked`), rules + budgets, graph,
+deferred gate. **Commit the four docs** so the start is a known SHA. **Done when** the docs agree
+(slug, ids, graph) and you can hand over a 3-line summary + how to start: `ultracode:` / "use a
+workflow" for a segment; the `/goal` line + pasted prompt (or `claude -p "/goal …"`) for the
+orchestrator.
 
 ## Choosing the driver (decision tree)
 
-Both drivers run the *same* plan/steps/progress docs and the *same* worker→reviewer→fix loop. They
-differ in **who holds the loop** and **whether a human can act mid-run**.
+All drivers run the same docs and the same loop contract; they differ in **who holds the loop**,
+**whether a human can act mid-run**, and **how much sequencing exists**.
 
-1. **Are Claude Code dynamic workflows available** (v2.1.154+, paid plan, opt-in in `/config`)? You
-   can't detect this from inside a session — **ask the user one question**, or default to the
-   orchestrator (it runs everywhere) if they don't know.
-   - **No / unknown** → **in-context subagent orchestrator** (`orchestrator-template.md`). Runs in
-     any agent session that can spawn subagents.
-2. **Does the run need a human in the loop *mid-orchestration*** — an inline sign-off, a
-   product/founder judgment call, or a "review this, then continue" point you do **not** want to
-   handle by stopping and relaunching a fresh run?
-   - **Yes** → **orchestrator.** A workflow has **zero mid-run human interaction**, so each such
-     point would force a separate, manually-launched run. The orchestrator stops inline, takes your
-     "go", and continues in the same session.
-3. **Otherwise** — gate-free or cleanly segmentable, and you want **maximum parallelism** with the
-   loop out of context:
-   - → **dynamic workflow** (`workflow-template.md`). The runtime runs the loop in the background
-     and parallelizes independent disjoint-file steps natively.
+0. **Codemod-shaped** (one transformation, many files, no ordering)? → no step plan. **`/batch`**
+   (5–30 worktree-isolated subagents, one PR each) or a workflow `pipeline()` over the file list.
+   Still write plan §2/§4 and one Verify — a wrong verifier converts everything wrong, fast.
+1. **Dynamic workflows available?** (all paid plans; Pro toggles them in `/config`; API, Bedrock,
+   Google Cloud's Agent Platform, Foundry.) A `Workflow` tool or `/workflow-authoring` skill in your
+   list means yes. Unsure → ask one question, or default to the orchestrator (runs everywhere).
+   - **No / unknown** → **orchestrator** (`orchestrator-template.md`).
+2. **Human needed *mid-orchestration*** (inline sign-off, product call, "review then continue")?
+   - **Yes** → **orchestrator.** A workflow has zero mid-run human interaction; each such point
+     would force a relaunched run. The orchestrator stops inline, takes your "go", continues.
+3. **Otherwise** — gate-free or cleanly segmentable, maximum parallelism, loop out of context →
+   **dynamic workflow** (`workflow-template.md`); the saved script becomes `/<slug>-seg<N>`.
 
-| | Dynamic workflow | Subagent orchestrator |
-|---|---|---|
-| Mid-run human interaction | none — gates become separate, relaunched runs | inline — stop → "go" → continue, same session |
-| Where the loop lives | a script the runtime runs in the background | the orchestrator's own context (turn-by-turn) |
-| Parallelism | native, ≤16 concurrent | yes — dispatch independent disjoint-file steps at once |
-| Resume | in-session only (the progress file is the cross-session memory) | re-paste the prompt anytime/anywhere |
-| Needs | CC v2.1.154+, paid, opt-in | any agent that can spawn subagents |
-| Best for | large, gate-light or cleanly-segmentable changes | frequent inline gates; turn-by-turn control |
+| | Dynamic workflow | Orchestrator (+ `/goal`) | `/batch` |
+|---|---|---|---|
+| Mid-run human | none — gates are relaunched runs | inline stop → "go" → continue | none (review PRs) |
+| Loop lives in | a background script | the orchestrator's context, kept going by a fresh `/goal` evaluator | the bundled skill |
+| Parallelism | native, ≤16 concurrent agents | independent disjoint-file steps at once (cap 20 subagents) | 5–30 worktrees |
+| Resume | in-session; `--resume` replays cached results; progress file is cross-session memory | re-paste anytime; `/goal` survives resume | rerun remaining files |
+| Needs | paid plan | any agent that spawns subagents | Claude Code |
+| Best for | large, gate-light, segmentable | inline gates; turn-by-turn; unattended `claude -p` | homogeneous codemods |
 
-Whichever you pick, the **Hard gates** below hold — a workflow enforces them *between* runs, an
-orchestrator enforces them *inline*. Workflows also pay off in **grounding** and **planning**, not
-just execution: `references/workflow-patterns.md` has ready `ultracode:` briefs for those phases.
+**Agent teams** (experimental, `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, interactive only): an
+orchestrator variant — lead + 3–5 teammates self-claiming steps from a shared task list with
+dependencies. Worth it when independent tracks need to *talk* (frontend ↔ backend ↔ tests); not
+for a serial graph. Teammates aren't worktree-isolated — partition by declared file sets. See
+`orchestrator-template.md`.
 
-## What a good step looks like (the bar to hit)
+## The loop, in one paragraph (full contract: `references/harness-loop.md`)
 
-A step is right when its Verify runs on its own. Worked example (language-neutral):
+Every fresh context runs the **session-start ritual** — `pwd`, explicit step branch off
+`<slug>/main`, bootstrap, `git log`, read the progress file, fast verify green — before editing.
+A **worker** implements one step, may not touch existing tests / the steps doc / files outside
+its set, leaves no stubs, runs its Verify, pastes quiet output, commits, stops. A fresh
+**reviewer** re-runs Verify, reads the test diff first, exercises user-visible behavior end to
+end, returns a verdict + severity-ranked `file:line` findings, never fixes. A fresh **fixer**
+addresses numbered issues. The **driver** merges on PASS in its own `<slug>/main` checkout, runs
+the full suite, writes the row with evidence *before* anything that could lose context, and stops
+at every gate, budget, blocker, or decision. Completion is **judged** (`/goal` evaluator or human
+reading the progress file), never declared. Budgets, stop conditions, hook recipes (`PreToolUse`
+read-only guard, `SessionStart` re-inject, `/goal` line, `TaskCompleted`), unattended-run
+mechanics, and the post-segment harness audit live in `harness-loop.md`.
+
+## The step shape
+
+| Field | Why |
+|---|---|
+| `### S<n> — <title>` | stable label the progress table and runner key on |
+| **Goal** | the single observable outcome |
+| **Depends on** | the graph edge; the "only when prereqs passed" gate |
+| **Files** | the declared set — **what makes parallelism safe**; overlapping sets never run concurrently; the reviewer flags out-of-set edits |
+| fenced **prompt** | pasted verbatim into a worker; self-contained; restates only its rules; says what is forbidden |
+| **Verify** | real, quiet commands + expected result; run by the worker, **re-run by the reviewer** |
 
 > ### S2 — Add the `status` column (nullable, backfilled) — expand phase
 > **Goal:** the new column exists and is populated; the app still reads the old path.
-> **Depends on:** S1.
+> **Depends on:** S1. **Files:** `migrations/0007_add_status.sql`, `tests/db/test_0007.py`.
 > ```
-> Add a migration that adds `orders.status` as NULLABLE with a default, plus a backfill that sets
-> it from `orders.legacy_state`. Do NOT change any read path yet (that's S4) — this step only
-> expands the schema. Rule: every migration ships a reversible `down`. Run the migration on a
-> scratch DB and paste the result, then paste the `down` reverting cleanly.
+> Read migrations/0006_*.sql and tests/db/test_0006.py first. Add a migration that adds
+> `orders.status` as NULLABLE with a default, plus a backfill from `orders.legacy_state`. Do NOT
+> change any read path yet (that's S4). Rule: every migration ships a reversible `down`. Add a
+> test that applies the migration on the scratch DB, asserts zero NULL statuses after backfill,
+> and asserts `down` drops the column. Do not edit or skip any existing test. Run the Verify
+> block and paste the ACTUAL output.
 > ```
-> **Verify:** migration applies on a scratch DB; `SELECT count(*) FROM orders WHERE status IS NULL`
-> returns 0 after backfill; the `down` migration drops the column cleanly; existing test suite green.
+> **Verify:** `make db-scratch && pytest -q tests/db/test_0007.py` → `2 passed`;
+> `psql $SCRATCH -c "select count(*) from orders where status is null"` → `0`;
+> `make db-down N=0007 && psql $SCRATCH -c '\d orders' | grep -c status` → `0`; full suite green
+> at merge.
 
-Why it works: one observable goal, no scope creep, the single rule it touches is restated inline,
-and the Verify is **exact commands with expected results** — not "should pass". More examples in
-`references/steps-template.md`.
+## Verification
 
-## Verification (derive each Verify block from Phase 1)
-
-A Verify block = the discovered command(s) for the step's area **plus the expected result** (exit 0,
-a test count, a grep that returns nothing). Prefer the exact CI invocations. Cheat-sheet — always
-use the repo's real ones over these defaults:
+A Verify block = the discovered command(s) for the step's area **plus the expected result**.
+Prefer exact CI invocations. Four rules make it work inside a loop: **quiet and grep-able**
+(noise burns context and hides failures); **fast in the loop, full at the merge gate** (an agent
+can't tell time and will rerun a 40-minute suite instead of progressing); **end-to-end for
+user-visible behavior** (unit tests + `curl` still ship features that don't work as a user);
+**the verifier must be nearly perfect** (the agent solves whatever the check measures).
 
 | Stack | Typical verify |
 |---|---|
-| JS/TS | `npm test` / `pnpm test` / `vitest run`; `tsc --noEmit`; `eslint .`; `npm run build` |
-| Python | `pytest -q`; `mypy <pkg>`; `ruff check`; `python -m build` |
+| JS/TS | `npm test -- --silent` / `vitest run --reporter=dot`; `tsc --noEmit`; `eslint .`; `npm run build` |
+| Python | `pytest -q [--failed-first]`; `mypy <pkg>`; `ruff check`; `python -m build` |
 | Go | `go test ./...`; `go vet ./...`; `golangci-lint run`; `go build ./...` |
-| Rust | `cargo test`; `cargo clippy -- -D warnings`; `cargo build` |
-| JVM | `./gradlew test` / `mvn -q verify` |
+| Rust | `cargo test -q`; `cargo clippy -- -D warnings`; `cargo build` |
+| JVM / Android | `./gradlew test -q`; `./gradlew assembleDebug` |
 | DB migration | apply on a scratch DB → assert schema/rowcount → **and** assert the down/rollback |
-| Service / API | contract test or a `curl` smoke against a locally-run instance; golden-response diff |
-| Any | the change's own new/extended test, run RED→GREEN; CI green on the branch |
+| Service / API | contract test or `curl` smoke against a local instance; golden-response diff |
+| UI | browser automation through the real flow; what was observed |
+| Any | the change's own test RED→GREEN; tripwire grep empty; CI green on the branch |
 
-Anything needing live infra, paid calls, or a deploy is a **deferred / gated** check — it runs at a
-segment boundary with human authorization, never inside an unattended run. Record these in the
-progress file's deferred gate.
+Anything needing live infra, paid calls, a deploy, or a third party's real data is a **deferred /
+gated** check — run at a boundary with human authorization, never inside an unattended run.
 
 ## Review routing
 
-- If the repo ships **review agents/skills**, route by diff type to the matching one (a security
-  reviewer for auth/crypto/IO-boundary changes; a schema reviewer for migrations; etc.).
-- Else use a built-in `/review` if present, or a **fresh reviewer subagent** with an explicit
-  checklist: correctness, the project rules from the rules doc, security at trust boundaries, test
-  adequacy, and whether the Verify block genuinely passed. The reviewer returns a verdict line +
-  numbered `file:line` issues and **does not fix**.
+- Repo review agents/skills → route **by diff area**, dispatch matching ones **concurrently** (in a
+  workflow, as `agentType`): security for auth/crypto/IO boundaries, schema for migrations,
+  platform for the fragile runtime. Keep one or two **always-on** reviewers (spec-conformance,
+  test-integrity). A reviewer with `memory: project` accumulates recurring issues across steps.
+- Else `/code-review` if present, else a **fresh reviewer subagent** with the reviewer contract.
+- **Reviewers never edit.** Verdict + numbered `file:line` findings with severity and a fix.
+- **Merge, don't concatenate.** Blockers → majors → minors, deduplicated, contradictions visible.
+  High-stakes steps get several independent reviewers; one serious objection is CHANGES_REQUESTED.
 
 ## Execution conventions (bake into the driver)
 
-- **Branch per step** off an integration branch (`<slug>/main`), in a worktree if the repo's
-  workflow supports it, so each review sees a clean scoped diff and a failed step is discarded
-  without unwinding others. The change reaches the trunk via a normal PR at the end.
-- **Plan before acting.** If an advisor/plan-review mechanism exists, the worker uses
-  plan → feedback → revise → act. Otherwise it writes a short plan in its prompt before editing. No
-  blind edits.
-- **Commit hygiene:** stage files by name (not a blanket add-all), use the repo's commit
-  convention, don't bypass pre-commit hooks, never force-push a shared branch.
-- **A fresh subagent per step and per fix** is the main context-hygiene win; durable state is the
-  progress file, not the transcript.
+- **Branch per step** off `<slug>/main`, in a worktree where supported (`isolation: worktree`,
+  `claude --worktree`). The driver stays on `<slug>/main`; workers branch explicitly (worktrees
+  don't branch from the integration branch on their own). Trunk via a normal PR at the end.
+- **One step per fresh worker; a fresh subagent per fix** — the lever against one-shotting and
+  the main context-hygiene win.
+- **Plan before acting** on high-blast-radius steps (schema, auth, trust boundaries, anything
+  irreversible); use an advisor/plan-review mechanism where one exists. No blind edits.
+- **Route model and effort by step.** Cheap model for mechanical steps; strongest for
+  architecture, schema, trust boundaries. Reviewers at high effort — a cheap reviewer
+  manufactures confidence.
+- **Commit hygiene:** stage by name, repo convention, no hook bypass, never force-push. One
+  commit per passed step is the audit trail and rollback unit.
+- **Steps doc and existing tests are read-only for workers** — enforced by hook where possible.
+- **Board mode (optional):** file each step as a ticket and drive it through the PR pipeline;
+  `/loop` babysits open PRs. One runner per change.
 
 ## Hard gates (never auto-cross)
 
-- **Respect the dependency graph** — never start a step before its prerequisites are `passed`, and
-  never run two steps that edit the **same files** concurrently. Independent steps (disjoint files,
-  no edge) **should** run in parallel within a segment, up to the concurrency cap.
-- **Never skip a Verify**, never advance past a step that isn't `passed`, and **never weaken a
-  project rule to make a check pass** — escalate instead.
-- **Destructive steps** (file/data deletes, decommission, secret rotation, dropping a column) and
-  **paid/live operations** (a deploy, a paid eval, a production migration) require an explicit human
-  "go" — a workflow makes each its own relaunched run; an orchestrator STOPs inline and waits. Never
-  folded into an unattended stretch either way.
-- **Human-sign-off steps** (validation, dogfood, load test) are validation, not code — the run
-  stops, you record a written go/no-go, then you continue.
+1. **Destructive** — deletes, decommission, dropping a column, secret rotation.
+2. **Paid or live** — a deploy, a production migration, a paid eval.
+3. **Human sign-off** — validation, dogfood, load test, device trial: the run stops, a written
+   go/no-go is recorded, then it continues.
+4. **Third-party live data** — the first real write to a customer's or team's live system.
+   Develop against a fixture copy; the first real write is its own gated step, human watching.
+
+Always: prerequisites `passed` before a step starts; no overlapping file sets concurrently; never
+skip a Verify; never advance past a non-`passed` step; never weaken a rule, test or Verify to pass
+a check — escalate; a step needing an architectural/product decision is `blocked` with the
+question written down, not retried.
+
+## Long horizons: expand steps phase by phase
+
+For many-phase changes — especially greenfield builds — steps written now for a far-later phase
+are fiction. Specify in full only phases whose inputs are decided. Later phases get **step
+stubs** (id, title, goal, depends-on, file set, the *source* of the eventual Verify) plus an
+expansion gate in the driver: *before phase P, expand its stubs against the code that now
+exists.* Say in the plan which phases are stubs.
+
+## Patterns worth reaching for
+
+- **Fixture parity across languages** — one canonical fixture file for the tricky shared
+  behaviour every language's tests consume; divergence becomes a failing test.
+- **Generate the stub from the contract** — a mock generated from the API spec cannot drift.
+- **Tripwires that ratchet** — today's count of the old pattern as the ceiling, tightened to 0 in
+  the decommission step.
+- **Fan out → refute → synthesize** for grounding and planning (`workflow-patterns.md`
+  Patterns 1–4), independent of the driver.
 
 ## Quality bar / common failure modes
 
-- **Steps that aren't independently verifiable.** If a step's Verify can't run without the next
-  step, the decomposition is wrong — merge or re-split. This is the property the whole loop relies on.
-- **Current-state fiction.** A "today" section guessed instead of grepped produces steps that edit
-  the wrong lines. Anchor with `file:line`.
-- **Undecided forks smuggled into steps.** A step that says "decide whether to…" isn't ready — lift
-  the decision into the plan's §4 and resolve it first.
-- **"Should pass" verifies.** Replace with the exact command + the exact expected result.
-- **Inventing commands the repo doesn't have.** Verify with what Phase 1 found, not a generic ideal.
-  No test suite? Say so; verify with a build + smoke.
-- **Destructive-first ordering.** Anything irreversible goes last, as its own gated run.
-- **Bloated step prompts.** Restate only the rules the step actually touches; point to files by path
-  rather than pasting them.
+- **Not independently verifiable** — Verify needs the next step → merge or re-split.
+- **Current-state fiction** — guessed "today" → steps edit the wrong lines. Anchor `file:line`.
+- **Undecided forks in steps** — "decide whether to…" → lift into plan §4.
+- **"Should pass" verifies** → exact command + exact expected result.
+- **Self-graded completion** — nobody re-ran Verify; the chain collapses three steps later.
+- **Premature victory / stubs** — context filled → smaller steps, one per session, skeptical review.
+- **Verifier gaming** — green by editing a test → read-only tests, tripwires, test diff first.
+- **Test-noise time sink** → fast subset, quiet output.
+- **Plan drift** — several steps no longer match the code → regenerate from the plan.
+- **Inventing commands the repo lacks** → verify with what Phase 1 found; no suite → build + smoke.
+- **Undeclared file sets** → two workers edit the same file.
+- **Destructive-first ordering** → irreversible goes last, gated.
+- **Bloated prompts** → only the rules the step touches; files by path.
+- **Over-built harness** — every rule encodes an assumption about the model; drop what wasn't
+  load-bearing after a smooth segment.

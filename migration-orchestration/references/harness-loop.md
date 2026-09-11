@@ -1,0 +1,262 @@
+# The loop contract — what every driver implements
+
+Both drivers (dynamic workflow, in-context orchestrator) and the `/batch` sweep execute the same
+loop. This file states it **once**; the driver templates reference it instead of restating it. It
+distills what has held up in long-running-agent harnesses: fresh context per unit of work, a
+handoff file as memory, a separate skeptical judge, evidence over self-report, mechanical
+backpressure, and explicit budgets.
+
+**Read before Phase 4.** The driver you write must implement every numbered contract below; where
+the runtime makes one impossible (a workflow can't pause for a human), the template says how the
+gate moves instead.
+
+---
+
+## 0. Roles
+
+| Role | Lives where | Context | Job |
+|---|---|---|---|
+| **Initializer** | this skill, Phases 0–5 | one planning session | writes the four docs + S0, makes the initial commit, seeds progress |
+| **Driver** | workflow script *or* orchestrator session | holds the loop, not the code | picks eligible steps, dispatches, records state, stops at gates |
+| **Worker** | fresh subagent per step | zero history; repo + docs only | implements ONE step, runs its Verify, commits on the step branch |
+| **Reviewer** | fresh subagent per review | zero history | re-runs Verify, reviews the diff skeptically, returns a verdict; never fixes |
+| **Fixer** | fresh subagent (or the worker resumed) | the diff + the review issues | addresses numbered issues, re-runs Verify |
+| **Evaluator** | `/goal` (or a Stop hook) | `/goal` and prompt hooks see only the transcript; a command hook can grep the progress file | decides whether the *run's* completion condition holds; keeps the driver going |
+
+The point of the split: an agent grading its own output skews positive (Anthropic's harness work:
+self-graded agents confidently praise their own output); an agent that holds the loop *and* writes
+code loses the loop as its context fills. Separate them.
+
+## 1. Session-start ritual (worker, fixer, orchestrator on resume)
+
+Every fresh context starts the same way, before any edit:
+
+1. `pwd` — confirm you're in the right worktree; a worker then creates its step branch explicitly:
+   `git switch -c <slug>/S<N> <slug>/main` (worktrees don't branch from the integration branch on
+   their own). Check with `git branch --show-current`.
+2. **Bootstrap** — run the repo's bootstrap command (S0's script) so the app/tests can run.
+3. `git log --oneline -15` — what landed recently.
+4. **Read `<slug>-progress.md`** — status table, rules in force, CARRY-FORWARD notes, failed
+   approaches. Then read only the step you were given in `<slug>-implementation-steps.md` and the
+   files it names. Do not read the whole steps doc into context.
+5. **Run the fast verify** for your area — the starting state must be green. If it isn't, that's
+   the first finding: record it in the progress log, and either fix it as part of this step (if it's
+   in your file set) or stop and report `blocked` (if it isn't).
+6. Only then: plan → act.
+
+This is the "session start" that catches the previous session's undocumented breakage before a
+new step is built on top of it.
+
+## 2. Worker contract
+
+Skeleton the driver fills per step (the fenced prompt in the steps doc goes in the middle):
+
+```
+You are the WORKER for step S<N> of <slug>. Run the session-start ritual first (pwd;
+`git switch -c <slug>/S<N> <slug>/main`; bootstrap: <cmd>; git log; read <slug>-progress.md; fast
+verify: <cmd>).
+
+Implement ONLY this step:
+<paste S<N>'s prompt from <slug>-implementation-steps.md>
+
+Before editing, write a 3–6 line plan (files, order, how Verify will prove it). <If an
+advisor/plan-review exists: get feedback on it and revise.> Then act.
+
+Rules that are not judgment calls:
+- Do not edit, delete, skip, or weaken any existing test, the Verify block, or
+  <slug>-implementation-steps.md. If a check seems wrong, STOP and report it.
+- No stubs, no TODOs, no "follow-up later". The step is done when its Verify passes end to end.
+- Restate and honor these project rules: <the rules this step touches>.
+- Run the codegen/build trigger if the step hits it: <cmd>.
+- Stay inside the step's file set: <Edits>. Touching another file is a finding, not an edit.
+
+Then RUN the Verify block yourself and paste the ACTUAL output (quiet form, not the full log):
+<paste Verify>
+
+Commit on `<slug>/S<N>`: stage files BY NAME, follow <commit convention>, don't bypass hooks,
+never force-push. Append one line to <slug>-progress.md's Log (attempt N, what changed, Verify
+result) and a "Failed approaches" line for anything you tried that didn't work.
+
+Report: files changed, diff summary, Verify output, anything you could not satisfy. Then STOP —
+do not start another step.
+```
+
+Sizing: a worker should finish well inside one context window. If a step regularly needs the
+worker to compact, the step is too big — split it in the steps doc, don't stretch the worker.
+
+## 3. Reviewer contract
+
+```
+You are the REVIEWER for step S<N> of <slug>: branch `<slug>/S<N>` vs `<slug>/main`. Start with
+the session-start ritual (pwd, bootstrap, read the step's Goal + Verify).
+
+1. RE-RUN the Verify block yourself. Paste the output. A worker's paste is a claim, not evidence.
+2. Read the test diff FIRST: any test removed, skipped, loosened, or special-cased → VERDICT:
+   CHANGES_REQUESTED regardless of anything else.
+3. Review the code diff against: correctness; the Goal (exactly this, nothing more); the project
+   rules <list>; security at trust boundaries; test adequacy (would the test fail without the
+   change?); stubs/TODOs/dead branches; files outside the declared Edits set.
+4. For user-visible behavior, exercise it end to end (<how: dev server + curl / browser / CLI>)
+   and say what you observed.
+
+Return exactly:
+VERDICT: PASS | CHANGES_REQUESTED
+then a numbered list of specific, actionable issues with file:line. Do NOT fix anything.
+Be skeptical: the failure modes you're there to catch are premature completion, stubbed
+functionality, and green-by-editing-the-test.
+```
+
+Routing: repo review agents by diff area when they exist (schema, security, …); else this checklist
+in a fresh subagent. A reviewer defined with `memory: project` learns the migration's recurring
+issues across steps. High-stakes steps get several independent reviewers; one serious objection
+is a `CHANGES_REQUESTED`.
+
+## 4. Fixer contract
+
+Fresh subagent by default, given the branch diff + the reviewer's numbered issues + the step's
+Verify: "Address every numbered issue, re-run Verify, paste output, commit." Then back to review.
+Where the runtime can resume an agent with its context (Claude Code `SendMessage` to the worker's
+id/name), resuming the original worker is acceptable for a small fix; prefer fresh when the review
+found the worker's *approach* wrong, so the fix isn't anchored on it.
+
+## 5. Evidence rules
+
+- Verify output is pasted **quietly** (`-q`, a grep for `ERROR|FAIL|passed`), never the whole log.
+- The progress row's Note cites the evidence: test count, the tripwire grep result, the e2e
+  observation. "passed" without a citation is not a valid row.
+- Anything a `/goal` evaluator or a `type: "prompt"` Stop hook must judge has to be *in the
+  transcript*: those evaluators run no commands and read no files. (A `type: "command"` Stop hook
+  can grep `<slug>-progress.md` or run the full verify itself — a stronger, deterministic gate; an
+  experimental `type: "agent"` hook can use tools.) Unobserved state is unproven.
+- End-to-end checks for user-visible behavior are not optional. Unit tests + `curl` are not proof.
+
+## 6. State and handoff
+
+- **`<slug>-progress.md` is the only memory.** Write the row + Log line *before* anything that
+  might lose context (compaction, session end). On resume, read it first; never reconstruct state
+  from a transcript.
+- **Resets over compaction.** A fresh subagent that reads the file is more reliable than a
+  compacted context. The driver may compact between steps; workers shouldn't need to.
+- **CARRY-FORWARD notes** in the Note column: a constraint a later step must honor. Repeat it in
+  the dependent step's Log line when that step starts.
+- **Failed approaches** section: one line each — what was tried, why it failed. Fresh workers read
+  it so they don't repeat it.
+- **Learnings** section: repo facts discovered the hard way (a flaky test, an env var, a hidden
+  codegen). If the repo has a rules doc and the learning is permanent, the *decommission/cleanup
+  step* moves it there — not the worker mid-step.
+- **Plan drift:** if three or more remaining steps no longer match reality, stop; regenerate the
+  steps doc from the plan and re-seed the unfinished rows. Patching prompts one at a time is slower.
+
+## 7. Budgets and stop conditions
+
+| Budget | Default | Where set |
+|---|---|---|
+| Review cycles per step | 3 → `blocked` | driver + progress "Rules in force" |
+| Turns per unattended run | `/goal … or stop after N turns` (N ≈ 6 × steps in segment) | `/goal` condition / orchestrator prompt |
+| Turns per subagent | `maxTurns` on the subagent, or an instruction | subagent frontmatter / prompt |
+| Agents per workflow run | size guideline (`small` <5, `medium` <15, `large` <50) | `/config workflowSizeGuideline` |
+| Wall clock / cost | gauge on a 2–3-step slice first; watch `/workflows` or `/goal` status | human |
+
+**Stop (and surface a summary) when:** every step in the segment is `passed`; a step hits its
+cycle cap; a worker reports a blocker; a step needs a product/architecture decision; the next
+eligible step is a human-sign-off or destructive gate; the turn/agent budget is spent; or the
+starting state can't be made green. Never "one more try" past a budget — that's how loops burn a
+night on one bug.
+
+**Completion is judged, not declared.** The driver's own "done" is a claim; the `/goal`
+evaluator (fresh model, reads only evidence) or a human reading the progress file confirms it.
+
+## 8. Mechanical backpressure (Claude Code hook recipes)
+
+Rules that a hook can enforce shouldn't rely on the prompt. Add to `.claude/settings.json` for
+the duration of the migration (remove in the cleanup step):
+
+**Protect the steps doc and existing tests from edits** (`PreToolUse`, exit 2 blocks the edit and
+feeds the reason back to Claude). New test files are allowed (steps add them); existing ones and
+the steps doc are not:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{
+      "matcher": "Edit|Write|NotebookEdit",
+      "hooks": [{
+        "type": "command",
+        "command": "bash -c 'p=$(jq -r \".tool_input.file_path // .tool_input.notebook_path // empty\"); [ -n \"$p\" ] && [ -e \"$p\" ] || exit 0; case \"$p\" in *<slug>-implementation-steps.md|*/tests/*|*_test.go|*.test.ts|*_test.py) echo \"Blocked: $p is read-only during <slug>. Add new tests in a new file; if an existing check is wrong, stop and report it.\" >&2; exit 2;; esac'"
+      }]
+    }]
+  }
+}
+```
+
+Adjust the glob list to the repo's test layout. The hook also blocks the initializer when it
+regenerates the steps doc on plan drift — remove it (or edit outside Claude) for that operation,
+then put it back.
+
+**Re-inject the pointer after compaction** (`SessionStart`, matcher `compact`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{
+      "matcher": "compact",
+      "hooks": [{ "type": "command",
+        "command": "echo 'You are driving <slug>. Re-read <path>/<slug>-progress.md before acting; do not trust the summary for step status.'; git log --oneline -10" }]
+    }]
+  }
+}
+```
+
+**Keep the driver going with an independent judge** — prefer `/goal` (a session-scoped
+prompt-based Stop hook with a fresh evaluator):
+
+```
+/goal Every step S1–S5 in docs/<slug>-progress.md is `passed`, each row cites its Verify
+evidence, `<slug>/main` has the full suite green (<full verify cmd> output shown), and no test
+file was modified except the ones the steps add — or stop after 40 turns, or stop at the first
+`blocked` row.
+```
+
+Or a settings-level Stop hook (`type: "prompt"`) with the same condition for every session in the
+repo. A Stop hook is overridden after 8 consecutive blocks without progress; `/goal` stops the loop
+when Claude answers without tool use for several turns — both are the safety net, not the plan.
+
+**Agent teams:** a `TaskCompleted` hook that exits 2 unless the task's Verify evidence is present
+blocks a teammate from marking a step done without proof.
+
+## 9. Unattended runs
+
+- **Headless orchestrator:** `claude -p "/goal Follow docs/<slug>-orchestrator-prompt.md. Done
+  when: <condition> — or stop after N turns"` runs the loop to completion in one process (the
+  condition is also the first directive; keep it under 4,000 characters and point at the prompt
+  file rather than pasting it). Add `--output-format stream-json --verbose` to see progress.
+  Pre-add the tools the workers need to `permissions.allow` (bootstrap/test/build/lint/`git`
+  commands, `Workflow` if used) so the run never stalls on a prompt; use auto mode where the org
+  allows it. Agent teams don't form under `-p`.
+- **Workflow segment:** launch, then watch `/workflows`; a `Large workflow` warning (>25 agents or
+  >1.5M projected tokens) is the moment to check the size guideline.
+- **Overnight:** a Routine / desktop scheduled task starts a *fresh* session each firing — fine,
+  because the progress file is the memory. Its prompt must be self-contained (`/goal … Follow
+  docs/<slug>-orchestrator-prompt.md …`), not an `ultracode:` brief (the keyword only fires from a
+  typed prompt) and not a skill marked `disable-model-invocation` (scheduled tasks can't fire
+  those). Only gate-free segments run unattended. Gates stay human.
+- **Worktrees:** `.worktreeinclude` carries `.env`-style files into each step worktree; add
+  `.claude/worktrees/` to `.gitignore`. Branch point: subagent worktrees branch from the default
+  branch, or from the driver session's HEAD with `worktree.baseRef: "head"` — so keep the driver on
+  `<slug>/main` and have each worker run `git switch -c <slug>/S<N> <slug>/main` first. Merge in
+  the driver's checkout, not in a worktree.
+
+## 10. Harness audit (run after the first segment)
+
+Every component above encodes an assumption about what the model can't do alone. After the first
+segment, look at what actually fired:
+
+- Did any step hit the cycle cap? If none did in 20+ steps, consider 2.
+- Did the reviewer ever catch something the Verify didn't? If never, the Verify blocks are strong —
+  keep the reviewer only for high-stakes steps.
+- Did the session-start fast verify ever fail? If never, keep it (it's cheap); if often, the
+  previous step's Verify is too weak.
+- Did workers ever compact? If yes, steps are too big.
+
+Remove what wasn't load-bearing; strengthen what caught real problems. Record the audit in the
+progress file's Learnings.

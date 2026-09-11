@@ -1,28 +1,43 @@
 # Template — `<slug>-workflow.md` (driver A: Claude Code dynamic workflow)
 
 The **driver** deliverable when you picked a dynamic workflow (SKILL.md Phase 4, decision-tree
-branch 3). It explains how to execute the plan + steps as one or more Claude Code dynamic workflows.
-Execution requires Claude Code v2.1.154+, a paid plan, and the Dynamic-workflows opt-in in `/config`.
+branch 3). It explains how to execute the plan + steps as one or more Claude Code dynamic workflows,
+implementing the loop contract in `harness-loop.md`. Dynamic workflows are available on all paid
+plans (on Pro, switch them on from the *Dynamic workflows* row in `/config`), with API access, and
+on Bedrock / Google Cloud Agent Platform / Microsoft Foundry.
 
-You do **not** hand-write the workflow script. You describe the orchestration (a brief); the runtime
-writes the script, shows you the planned phases to approve, runs it in the background, and lets you
-save it to `.claude/workflows/` as a rerunnable `/<name>` command. The plan/steps/progress docs are
-the spec it executes.
+You describe the orchestration as a **brief**; Claude writes the script, shows you the planned
+phases to approve, runs it in the background, and lets you save it to `.claude/workflows/` as a
+rerunnable `/<name>` command. The saved script is plain JavaScript you *can* read and edit (load
+`/workflow-authoring` first, v2.1.248+), commit with the repo, or distribute in a plugin's
+`workflows/` directory — so a segment workflow that works becomes a versioned, reusable artifact,
+not a one-off.
 
 **Placeholders to fill before this doc is usable:** `<slug>`, the segment boundaries (Step 1), the
-integration branch name, the per-area reviewer checklist (Step 2), and the discovered build/test
-commands the subagents will run.
+integration branch name, the bootstrap + fast/full verify commands, the per-area reviewer checklist
+(Step 2), and the allow-rules list (Step 3).
 
-> Why a workflow fits: it runs "independent agents [that] adversarially review each other's findings
-> before they're reported" and "moves the plan into code", so the loop, branching, and intermediate
-> state stay out of the model's context. That is exactly the worker→reviewer→fix loop.
-> Source: https://code.claude.com/docs/en/workflows
+> Why a workflow fits: "a workflow moves the plan into code" — the loop, branching, and intermediate
+> results live in the script, so the session's context holds only the final answer; and it can
+> "have independent agents adversarially review each other's findings before they're reported".
+> That is exactly the worker→reviewer→fix loop. Source: https://code.claude.com/docs/en/workflows
 
-## The two constraints that shape the run
+## The constraints that shape the run
 
-A workflow **cannot pause for human input mid-run** ("for sign-off between stages, run each stage as
-its own workflow"), and the workflow script has **no direct filesystem or shell access** — only its
-subagents read, write, build, test, and commit. So:
+Documented runtime behavior (verify against the docs page if your version differs):
+
+- **No mid-run user input** — "Only agent permission prompts can pause a run. For sign-off between
+  stages, run each stage as its own workflow."
+- **No direct filesystem or shell access from the script** — "Agents read, write, and run commands.
+  The script coordinates the agents." No `import()` either.
+- **Up to 16 concurrent agents** (fewer on CPU-limited machines/containers), **1,000 agents per
+  run**, **4,096 items per `parallel()`/`pipeline()` call**.
+- **Deterministic replay:** `Date.now()`, `Math.random()`, and `new Date()` throw inside the script
+  so a relaunch replays the same `agent()` calls — pass a timestamp/seed via `args`.
+- **An `agent()` call resolves to `null`** if stopped or on an unrecoverable API error;
+  `pipeline()` keeps the `null` — filter it and treat it as a failed step, never as passed.
+
+So:
 
 - **Every human-sign-off and every destructive/irreversible step is a WORKFLOW BOUNDARY, not an
   in-run stop.** Split the step list into segments at the gates; each segment is one run; you review
@@ -30,6 +45,8 @@ subagents read, write, build, test, and commit. So:
 - **Nothing irreversible runs inside an unattended segment.** Deletes, decommissions, secret
   rotation, a production migration, a deploy, a paid eval — each is its own explicitly-launched,
   single-purpose run (or a manual command), never a step a loop crosses on its own.
+- **All state changes go through subagents**: the worker runs Verify, the reviewer re-runs it, a
+  subagent appends the progress row. The script only sequences.
 
 ## Step 1 — Partition the steps into segments at the gates
 
@@ -42,79 +59,104 @@ Take the dependency graph from `<slug>-implementation-steps.md` and cut it at ev
 Each contiguous run of auto-runnable steps **between** gates is one segment → one workflow.
 
 ```
-Steps:   S1 S2 S3 S4 S5 │ S6(sign-off) │ S7(destructive) │ S8(flip)
-Segments:└── workflow 1 ─┘   (human go)    (human go)         workflow 2
+Steps:   S0 S1 S2 S3 S4 S5 │ S6(sign-off) │ S7(destructive) │ S8(flip)
+Segments:└── workflow 1 ────┘   (human go)    (human go)         workflow 2
 ```
 
-Workflow 1 builds + lands S1–S5 and **ends before** the sign-off. You read its report and the
+Workflow 1 builds + lands S0–S5 and **ends before** the sign-off. You read its report and the
 progress doc, give the go, run the validation (itself a small workflow or manual), then launch the
 decommission as its own approved run, and so on.
 
-## Step 2 — Launch a segment with a brief (the runtime writes the script)
+## Step 2 — Launch a segment with a brief (Claude writes the script)
 
 For each segment, start a workflow by pasting a brief after the `ultracode:` keyword — or just ask
-in your own words ("use a workflow to…"). Claude writes the script; approve the planned phases; watch
-with `/workflows`. When a run does what you want, save it (`/workflows` → select the run → `s` →
-`.claude/workflows/` for the repo, or `~/.claude/workflows/` for just you) so it becomes
-`/<slug>-seg1` for reruns.
+in your own words ("use a workflow to…"). The keyword only counts when *you* type it (not from
+`-p`, a scheduled prompt, or a relayed PR comment). Approve the planned phases (`View raw script`
+or `Ctrl+G` to read it; `Tab` to adjust the brief); watch with `/workflows`. When a run does what
+you want, save it (`/workflows` → select the run → `s` → `.claude/workflows/` for the repo, or
+`~/.claude/workflows/` for just you) so it becomes `/<slug>-seg1` for reruns, parameterized by
+`args`.
 
 A good segment brief tells the runtime to:
 
-1. Read `<slug>-implementation-steps.md`, `<slug>-plan.md`, and the repo's rules doc.
+1. Read `<slug>-implementation-steps.md`, `<slug>-plan.md` §4, `<slug>-progress.md`, and the repo's
+   rules doc. Use the **session-start ritual** from `harness-loop.md` §1 in every worker/reviewer
+   prompt: `pwd`, bootstrap `<cmd>`, `git log --oneline -15`, read progress, fast verify green.
 2. Drive the segment's steps as a **DAG** using the dependency graph — **respect the sequence, but
    exploit parallelism**:
-   - A step is **eligible** once all its dependency-graph prerequisites are `passed`.
-   - Run **eligible steps with disjoint file sets in parallel**, each on its own branch, up to the
-     runtime's concurrency cap — independent tracks should overlap, not wait. This is where a
-     workflow beats a serial orchestrator.
+   - A step is **eligible** once all its dependency-graph prerequisites are `passed` in the
+     progress file (re-read it; don't trust a script variable across relaunches).
+   - Run **eligible steps with disjoint file sets in parallel**, each in its own worktree
+     (`isolation: 'worktree'`) whose first command is `git switch -c <slug>/S<N> <slug>/main`
+     (worktrees don't branch from the integration branch on their own), up to the runtime's
+     concurrency cap — independent tracks should overlap, not wait. This is where a workflow beats
+     a serial orchestrator.
    - **Serialize** steps joined by a dependency edge, and any two steps that touch the **same files**
      (concurrent edits to one file collide on the integration branch — even if the graph leaves them
      unordered, file overlap forces a sequence).
    - Each step runs the full loop below and merges on PASS before its dependents become eligible.
 
    Per step, the workflow spawns:
-   - **Worker subagent** — implement ONLY this step (its prompt from the steps doc), restate the
-     project rules it touches, run any codegen/build trigger, **run the step's Verify block and
-     capture the actual output**, and commit on a per-step branch off the integration branch.
-   - **Reviewer subagent** — review the step's branch diff against an **inline checklist**: a
-     workflow can't target a named `.claude/agents/` reviewer, so paste the relevant checks into the
-     prompt (named review agents are the in-context orchestrator's advantage). Return `VERDICT: PASS`
-     / `CHANGES_REQUESTED` + numbered `file:line` issues; it does not fix. For high-stakes steps,
-     use the **3-vote consensus** review in `workflow-patterns.md` (Pattern 4).
-   - **Fix loop** — on `CHANGES_REQUESTED`, a fresh subagent addresses the issues, re-runs Verify,
-     re-reviews; cap at 3 cycles, then stop the segment and report the step blocked.
-   - On PASS, merge the step branch into the integration branch and have a subagent **append the
-     result (status, SHA, one-line note) to `<slug>-progress.md`**.
-3. Stop at the segment's last step and surface a summary. **Do not cross into the next (gated)
-   segment.**
+   - **Worker subagent** — the worker contract (`harness-loop.md` §2): implement ONLY this step
+     (its prompt from the steps doc), restate the project rules it touches, no edits to tests/steps
+     doc, no stubs, run any codegen trigger, **run the step's fast Verify and paste the actual
+     output**, commit on a per-step branch, append its Log line, stop.
+   - **Reviewer subagent** — the reviewer contract (§3): **re-run Verify**, read the test diff
+     first, review against the checklist. Name the repo's reviewer agent per diff area in the
+     brief (the script passes it as `agentType`, e.g. `schema-reviewer`); when the repo has none,
+     inline the contract. Return `VERDICT: PASS` / `CHANGES_REQUESTED` + numbered `file:line`
+     issues; never fix. For high-stakes steps, use the **3-vote consensus** review in
+     `workflow-patterns.md` (Pattern 4). Ask for a structured result (`schema`) so the script
+     branches on `verdict`, not on prose.
+   - **Fix loop** — on `CHANGES_REQUESTED`, a fresh subagent addresses the numbered issues, re-runs
+     Verify, re-reviews; cap at 3 cycles, then mark the step `blocked` and let the *segment finish
+     its other independent steps* before stopping — don't cancel unrelated work.
+   - On PASS, a *non-isolated* subagent (the session's checkout, which stays on `<slug>/main`)
+     merges the step branch, runs the **full** verify there, and **appends the row (status, SHA,
+     evidence note) + a Log line to `<slug>-progress.md`**. Merges are serialized — one at a time.
+     A red full suite on the integration branch reverts the merge and marks the step `blocked`.
+3. Stop at the segment's last step and surface a summary: rows passed/blocked, SHAs, deferred
+   gates due, Learnings to record. **Do not cross into the next (gated) segment.**
 
 This is the adversarial worker/reviewer pattern the workflow runtime is built for — the loop, the
-3-cycle cap, and the merge all live in the script the runtime writes from this brief.
+3-cycle cap, and the merge all live in the script Claude writes from this brief.
 
 ## Step 3 — Honor the runtime's behavior and limits
 
 | Documented behavior | What to do |
 |---|---|
 | **No mid-run user input** | Gates = segment boundaries (Step 1). Never await a human inside a run. |
-| **Script has no FS/shell** | All edits/builds/tests/commits/`git` happen **inside subagents** — that's why each step's Verify is run by its worker and pasted back. |
-| **Subagents run in acceptEdits + inherit your tool allowlist; file edits auto-approve** | **Pre-add** the commands subagents need (test, build, lint, `git`, any CLI) to your allowlist before a long run, so it doesn't stall on prompts. Non-allowlisted shell/web/MCP calls can still prompt mid-run. |
-| **≤16 concurrent subagents, ≤1000 per run** | **Parallelize independent steps** (disjoint files, no edge) per the graph; serialize dependent or file-sharing steps. Each step also spawns a reviewer (+ up to 3 fixers), which count toward the cap — keep effective fan-out well under 16. Add read-only parallel work (the current-state survey) on top. |
-| **Resumable only within the same session** (exit = fresh next session) | Keep `<slug>-progress.md` as the **cross-session** source of truth (a subagent updates it each step). In-session, `/workflows` → `p` resumes; cached results aren't re-run. |
-| **Cost scales with subagent count** | Gauge spend on a small slice first (one directory / a 2–3 step segment). `/workflows` shows per-subagent tokens; `x` stops without losing completed work. Route light stages to a smaller model in the brief. |
+| **Script has no FS/shell** | All edits/builds/tests/commits/`git` happen **inside subagents** — the worker runs Verify, the reviewer re-runs it, a subagent writes progress. |
+| **Subagents use your permission rules; prompts pause the run** | **Pre-add** the commands subagents need (bootstrap, test, build, lint, `git`, any CLI) to `permissions.allow` before a long run; use auto mode where allowed. A `Workflow` / `Workflow(<name>)` allow rule lets `claude -p` / SDK launches start unprompted. |
+| **≤16 concurrent agents (fewer on small CPUs), ≤1,000 per run, ≤4,096 items per call** | **Parallelize independent steps** (disjoint files, no edge) per the graph; serialize dependent or file-sharing steps. Each step spawns a reviewer (+ up to 3 fixers) that count toward the cap — keep effective fan-out well under 16. |
+| **Size guideline** (`/config workflowSizeGuideline`: `small` <5, `medium` <15 (default), `large` <50 agents; advice, not a cap) | Set `large` for a wide segment; a `Large workflow` warning (>25 agents or >1.5M projected tokens) is your cue to check the plan, not a limiter. |
+| **`agent()` → `null` on stop/error** | Treat as a failed step: mark `blocked`, don't merge, don't count as passed. |
+| **Replay semantics** — completed agents return cached results; the first agent whose prompt differs, and every agent after it, reruns; a failed agent and everything after it reruns | Keep the progress file authoritative: a relaunch that reruns a worker must re-read the row and skip a step already `passed` on `<slug>/main`. Pass a run id/timestamp via `args`, never `Date.now()`. |
+| **Resume:** in-session via `/workflows` → `p`; backgrounding the session carries the run; `claude --resume` can replay saved results when you ask to relaunch; a fresh session starts over | `<slug>-progress.md` is the **cross-session** truth (a subagent updates it each step). A relaunched run reconciles against it first. |
+| **Prompt-cache fan-out** — agents with the same model, effort, agent type, tools, output schema, and working directory share the first agent's cached tools-and-system prefix (up to 5 s stagger) | Use one model/effort/`agentType`/`schema` per role so same-role agents share the prefix; expect no sharing across worktree-isolated workers (different working directories). `subagentPromptCacheTtl: 1h` still helps within each agent on a long run. |
+| **Cost scales with subagent count** | Gauge spend on a 2–3-step segment first. `/workflows` shows per-agent tokens; `x` stops without losing completed work. Name a smaller model for the progress-writer and light reviewers in the brief. |
 
 ## Step 4 — Inputs via `args`
 
 A saved segment workflow can take `args` (read as a global; structured data, or `undefined` if
-omitted). Parameterize the slug, the step range, and the integration branch so you rerun a segment
-without editing the script — e.g. "Run `/<slug>-seg1` on steps S3–S5".
+omitted). Parameterize the slug, the step range, the integration branch, and a `runId` so you rerun a
+segment without editing the script — e.g. "Run `/<slug>-seg1` with steps S3–S5, runId 2".
+
+## Step 5 — Ship the script with the docs (optional, recommended)
+
+Once the segment script is stable, commit it to `.claude/workflows/<slug>-seg.js` (or a plugin's
+`workflows/` directory if the shape is reusable across repos). Editing it later:
+run `/workflow-authoring` to load the script reference, edit, `/reload-skills`, rerun `/<name>`.
+Keep `export const meta = { name, description, phases }` a pure literal, first statement.
 
 ## Approval & control quick reference
 
-- **Launch approval**: default/acceptEdits prompt every run (until "don't ask again for this
-  workflow in this project"); auto mode prompts first launch only; `bypass` / `claude -p` / Agent
-  SDK never prompt. `Ctrl+G` opens the script; `Tab` lets you adjust the brief first.
+- **Launch approval**: Manual/acceptEdits prompt every run (until "don't ask again for this
+  workflow in this project", offered for saved/bundled workflows); auto mode prompts first launch
+  only; bypass / `claude -p` / Agent SDK never prompt (permission rules still apply). Desktop app
+  shows an approval card with Once/Always/Deny.
 - **Watch / control**: `/workflows` → select a run → `p` pause/resume, `x` stop a subagent or the
-  run, `r` restart a subagent, `s` save the script.
+  run, `r` restart a subagent, `s` save the script, `f` filter agents by status.
 - **Disable**: toggle Dynamic workflows in `/config`, or `"disableWorkflows": true` in settings, or
   `CLAUDE_CODE_DISABLE_WORKFLOWS=1`.
 
@@ -124,6 +166,9 @@ worker→cross-check→synthesize shape before launching your own.
 ## Done-when (this driver doc is finished)
 
 - [ ] Segments are drawn, with each gate (sign-off / destructive / paid) as a boundary.
-- [ ] A reusable segment brief is written, with the inline reviewer checklist filled in.
-- [ ] The allowlist of build/test/`git` commands the subagents need is listed for the user to pre-add.
+- [ ] A reusable segment brief is written, with the session-start ritual, the inline reviewer
+      checklist, and the fast/full verify commands filled in.
+- [ ] The allow-rules list of bootstrap/build/test/`git` commands the subagents need is listed for
+      the user to pre-add.
+- [ ] Budgets stated: cycle cap, size guideline, the "stop the segment when" conditions.
 - [ ] The progress file is named as the cross-session source of truth the workflow updates per step.
