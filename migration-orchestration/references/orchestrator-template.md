@@ -39,8 +39,9 @@ an unattended run, pre-add the needed allow rules, then:
 ```
 /goal Every row S0–S5 in <docs path>/<slug>-progress.md is `passed` with its Verify evidence cited
 in the Note column, `<slug>/main` shows `<full verify cmd>` green in this transcript, and no
-existing test file was modified — OR a row is `blocked` — OR the next eligible step is S6 (human
-sign-off) — or stop after <N> turns.
+existing test file was modified — OR a row is `blocked` — OR the orchestrator has put a
+fix-vs-move-on decision to me and is waiting for my answer — OR the next eligible step is S6
+(human sign-off) — or stop after <N> turns.
 ```
 
 **The orchestrator prompt:**
@@ -80,7 +81,9 @@ SETUP (once, before S0 — skip if the progress file says SETUP is done):
    this session — you stay on `<slug>/main` for the whole run; merges happen here. Step worktrees
    branch from the default branch (or from this session's HEAD with `worktree.baseRef: "head"`), so
    every worker's first git command is `git switch -c <slug>/S<N> <slug>/main`.
-4. Record budgets in the progress file: 3 review cycles per step; the run's turn budget.
+4. Record budgets in the progress file: 4 review cycles per step (+ at most 2 on measurable
+   progress, each extension logged); the run's turn budget. Check `gh auth status` — if it fails,
+   LOW findings go to the progress file's "Deferred issues" section instead of GitHub issues.
 
 THE LOOP — drive the steps as a DAG, not a flat list. A step is ELIGIBLE when all its prerequisites
 are "passed" in the progress file. Dispatch INDEPENDENT eligible steps (disjoint Edits sets, no
@@ -101,7 +104,9 @@ worktree; SERIALIZE steps joined by an edge or that edit the same files. For eac
         Not judgment calls: do not edit, delete, skip, or weaken existing tests, the Verify block,
         or the steps doc — if a check seems wrong, STOP and report. No stubs or TODOs. Stay inside
         the Edits set: <files>. Honor: <the rules this step touches>. Run the codegen trigger if the
-        step hits it (<cmd>).
+        step hits it (<cmd>). Edge cases the prompt doesn't cover: if you have a strong
+        recommendation, implement it and log one Learnings line; ask only for a product/irreversible
+        fork.
         Then RUN this step's Verify yourself and paste the ACTUAL (quiet) output: <paste Verify>.
         Commit on `<slug>/S<N>`: stage files BY NAME, use <commit convention>, don't bypass hooks,
         never force-push. Append your Log line and any Failed-approach line to
@@ -115,23 +120,36 @@ worktree; SERIALIZE steps joined by an edge or that edit the same files. For eac
      Read the test diff FIRST — any removed/skipped/loosened test is CHANGES_REQUESTED. Judge:
      correctness, the Goal (exactly this, nothing more), the project rules (<name the load-bearing
      ones>), security at trust boundaries, test adequacy, stubs/TODOs, files outside the Edits set.
-     For user-visible behavior exercise it end to end (<how>). Return `VERDICT: PASS` or
-     `VERDICT: CHANGES_REQUESTED` then numbered, actionable file:line issues. Do NOT fix anything."
+     For user-visible behavior exercise it end to end (<how>). Return `VERDICT: PASS`,
+     `PASS_WITH_ISSUES` (only LOW findings) or `CHANGES_REQUESTED` (any MEDIUM/HIGH), then
+     numbered findings as `[HIGH|MEDIUM|LOW] file:line — problem — fix`. A weakened/skipped test is
+     always HIGH. Do NOT fix anything."
    - High-stakes step (destructive-adjacent, security/identity, schema/persistence)? Spawn 2–3
-     independent reviewers; one serious objection = CHANGES_REQUESTED.
+     independent reviewers; one MEDIUM/HIGH objection = CHANGES_REQUESTED.
 
 3) FEEDBACK LOOP:
-   - PASS and Verify green → in THIS session's checkout of `<slug>/main`, merge `<slug>/S<N>`
-     (rebase first if needed), run the FULL verify (<cmd>) — red means revert the merge and treat as
-     CHANGES_REQUESTED — record SHA + "passed" + the evidence note (test count / tripwire / e2e
-     observation) in the progress file, go to (4).
-   - CHANGES_REQUESTED → dispatch a FIXER (fresh subagent given the branch diff + the reviewer's
-     numbered issues + the Verify block): "Address every numbered issue, re-run Verify, paste
-     output, commit." Then back to (2). Cap at 3 review cycles per step.
-   - After 3 failed cycles, OR a worker blocker, OR a red starting state outside the step's files,
-     OR a step needing a human/product/architecture decision → set the step "blocked" with the
-     reason and the question in the progress file, finish any other in-flight independent steps,
-     then STOP and surface a concise summary to me. Do not start later steps.
+   - PASS or PASS_WITH_ISSUES, Verify green → in THIS session's checkout of `<slug>/main`, merge
+     `<slug>/S<N>` (rebase first if needed), run the FULL verify (<cmd>) — red means revert the
+     merge and treat as CHANGES_REQUESTED. For each LOW finding run
+     `gh issue create --title "[<slug>] S<N>: <finding>" --body "<file:line, problem, fix, SHA>"
+     --label "<slug>,low"` (or append to "Deferred issues" if gh is unavailable) and put the URLs
+     in the Note. Record SHA + "passed" + the evidence note, go to (4). Never spend a fix cycle on
+     LOW-only findings.
+   - CHANGES_REQUESTED → dispatch a FIXER (fresh subagent given the branch diff + the MEDIUM/HIGH
+     findings + the Verify block): "Address every numbered finding, re-run Verify, paste output,
+     commit." Then back to (2). Budget: 4 review cycles per step. If cycles 3–4 show measurable
+     progress (fewer findings, lower severity), you may extend by at most 2 — log each extension
+     and its reason. No progress (same findings recurring, fixes breaking other things) = STUCK.
+   - STUCK, OR a worker blocker, OR a red starting state outside the step's files, OR a step
+     needing a product/architecture decision → write the trade-off into the progress row and give
+     me the decision (not a status):
+       "S<N> stuck after <k> cycles. Remaining: <findings + severity>. A) keep fixing — est. <n>
+        cycles, risk <why it recurs>. B) file gh issues, mark passed-with-issues, move on — what
+        stays broken, which downstream steps/users it affects, when it must be fixed. My
+        recommendation: <A|B>, because <one sentence>. Reply fix / move on."
+     Offer B only if nothing remaining is HIGH and no downstream step depends on the broken
+     behavior; otherwise set "blocked". While waiting, finish other in-flight independent steps;
+     do not start dependents of S<N>.
 
 4) CONTEXT HYGIENE + ADVANCE:
    - Update <slug>-progress.md (status, SHA, evidence note, CARRY-FORWARD if any, append to Log).
@@ -151,8 +169,8 @@ HARD GATES (never violate):
   migration — surface that I must run/authorize them.
 - <List the specific destructive/sign-off step numbers here, e.g. "S8 is a HUMAN sign-off and S9 is
   DESTRUCTIVE — STOP before S9 and require my explicit go.">
-- Out of budget (3 cycles on a step, or the run's turn budget) → blocked + summary. Never "one more
-  try".
+- Out of budget (4 cycles + at most 2 logged extensions on a step, or the run's turn budget) →
+  the stuck trade-off above, or blocked + summary. Never a silent "one more try".
 
 Begin now with the session-start ritual, then SETUP (if needed), then the first eligible step(s).
 Report a one-line status after each step; keep prose minimal. When every step in this segment is

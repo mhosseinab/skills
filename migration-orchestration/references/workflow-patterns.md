@@ -129,9 +129,12 @@ security-reviewer / …>) or inline the reviewer contract from harness-loop.md �
 the reviewer RE-RUNS Verify, reads the test diff first, exercises user-visible
 behavior end to end, and returns {verdict, issues[]} as structured output; for ORDINARY steps one
 reviewer; for HIGH-STAKES steps (destructive-adjacent, security/identity, schema/persistence) THREE
-independent reviewers with consensus — a single serious objection is CHANGES_REQUESTED. On
-CHANGES_REQUESTED a fresh fix agent addresses the numbered issues and re-verifies (cap 3 cycles,
-else mark blocked and finish the other independent steps). On PASS, merge into <slug>/main, run the
+independent reviewers with consensus — a single MEDIUM/HIGH objection is CHANGES_REQUESTED.
+Findings carry a severity; LOW-only findings mean PASS_WITH_ISSUES: file each with `gh issue create
+--label "<slug>,low"` (or append to the progress file's Deferred issues) and merge — no fix cycle.
+On CHANGES_REQUESTED a fresh fix agent addresses the MEDIUM/HIGH findings and re-verifies (budget
+4 cycles, at most 2 more if the last two cycles reduced findings; else mark blocked with the
+fix-vs-move-on trade-off written into the row and finish the other independent steps). On PASS, merge into <slug>/main, run the
 FULL verify there (red → revert + blocked), and append SHA + evidence note to <slug>-progress.md.
 Treat a null agent result as a failed step. Stop at the segment's last step with a summary (rows,
 SHAs, deferred gates due, learnings); do NOT cross a human/destructive gate.

@@ -69,6 +69,10 @@ Rules that are not judgment calls:
 - Restate and honor these project rules: <the rules this step touches>.
 - Run the codegen/build trigger if the step hits it: <cmd>.
 - Stay inside the step's file set: <Edits>. Touching another file is a finding, not an edit.
+- Edge cases the step prompt doesn't cover: if you have a strong recommendation, implement it
+  without asking and record it in one line under Learnings ("S<N>: chose X for <edge case>
+  because <reason>"). Ask only when the choice is a product/irreversible fork or the options are
+  genuinely balanced — then STOP and report the fork, don't guess.
 
 Then RUN the Verify block yourself and paste the ACTUAL output (quiet form, not the full log):
 <paste Verify>
@@ -100,16 +104,35 @@ the session-start ritual (pwd, bootstrap, read the step's Goal + Verify).
    and say what you observed.
 
 Return exactly:
-VERDICT: PASS | CHANGES_REQUESTED
-then a numbered list of specific, actionable issues with file:line. Do NOT fix anything.
+VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED
+then a numbered list of specific, actionable findings, each as
+`<n>. [HIGH|MEDIUM|LOW] file:line — problem — suggested fix`. Do NOT fix anything.
+Severity: HIGH = wrong behavior, data loss, security, a weakened test/Verify, the Goal not met;
+MEDIUM = a real defect or missing case a user could hit, or a project-rule violation;
+LOW = style, naming, non-blocking cleanup, a nice-to-have test, an edge case with no realistic
+trigger. Verdict rule: any HIGH or MEDIUM → CHANGES_REQUESTED; only LOWs → PASS_WITH_ISSUES;
+nothing → PASS.
 Be skeptical: the failure modes you're there to catch are premature completion, stubbed
 functionality, and green-by-editing-the-test.
 ```
 
 Routing: repo review agents by diff area when they exist (schema, security, …); else this checklist
 in a fresh subagent. A reviewer defined with `memory: project` learns the migration's recurring
-issues across steps. High-stakes steps get several independent reviewers; one serious objection
-is a `CHANGES_REQUESTED`.
+issues across steps. High-stakes steps get several independent reviewers; one MEDIUM/HIGH
+objection is a `CHANGES_REQUESTED`.
+
+### Severity policy — what stops the loop and what doesn't
+
+- **HIGH / MEDIUM → fix cycle.** The step does not merge until they are resolved.
+- **LOW → file it and move on.** On `PASS_WITH_ISSUES` the driver merges the step and files each
+  LOW finding (or one grouped issue per step) with
+  `gh issue create --title "[<slug>] S<N>: <finding>" --body "<file:line, problem, suggested fix, branch, SHA>" --label "<slug>,low"`,
+  records the issue URLs in the progress row's Note, and moves to the next step. No fix cycle is
+  spent on LOWs. If the repo isn't on GitHub or `gh` isn't authenticated (check in Phase 1 with
+  `gh auth status`), append the finding to a **Deferred issues** section in `<slug>-progress.md`
+  instead — the decommission/cleanup step sweeps that list.
+- A **test weakened, skipped or deleted is never LOW** — it is HIGH by contract, whatever the
+  reviewer's instinct.
 
 ## 4. Fixer contract
 
@@ -151,17 +174,36 @@ found the worker's *approach* wrong, so the fix isn't anchored on it.
 
 | Budget | Default | Where set |
 |---|---|---|
-| Review cycles per step | 3 → `blocked` | driver + progress "Rules in force" |
+| Review cycles per step | **4**; the driver may extend by **at most 2** (→ 6) when cycles show measurable progress (fewer or lower-severity findings each cycle); otherwise stuck → stop and ask | driver + progress "Rules in force"; each extension logged with its reason |
 | Turns per unattended run | `/goal … or stop after N turns` (N ≈ 6 × steps in segment) | `/goal` condition / orchestrator prompt |
 | Turns per subagent | `maxTurns` on the subagent, or an instruction | subagent frontmatter / prompt |
 | Agents per workflow run | size guideline (`small` <5, `medium` <15, `large` <50) | `/config workflowSizeGuideline` |
 | Wall clock / cost | gauge on a 2–3-step slice first; watch `/workflows` or `/goal` status | human |
 
 **Stop (and surface a summary) when:** every step in the segment is `passed`; a step hits its
-cycle cap; a worker reports a blocker; a step needs a product/architecture decision; the next
-eligible step is a human-sign-off or destructive gate; the turn/agent budget is spent; or the
-starting state can't be made green. Never "one more try" past a budget — that's how loops burn a
-night on one bug.
+cycle cap without measurable progress; a worker reports a blocker; a step needs a
+product/architecture decision; the next eligible step is a human-sign-off or destructive gate;
+the turn/agent budget is spent; or the starting state can't be made green. Never a silent "one
+more try" past a budget — extensions are explicit, bounded, and logged.
+
+**Stuck means: offer the trade-off, don't grind.** When a step is stuck (cap reached with no
+progress, the same findings recurring, or a fix that keeps breaking something else), the driver
+stops and gives the human a decision, not a status:
+
+```
+S<N> is stuck after <k> cycles. Remaining findings: <list with severity>.
+Option A — keep fixing: est. <n> more cycles; risk: <what keeps breaking / why it recurs>.
+Option B — file `gh issue` for the remaining findings, mark S<N> passed-with-issues, move on:
+  what stays broken: <concrete behavior>; who it blocks downstream: <steps / users>; when it
+  must be fixed by: <gate or step>.
+My recommendation: <A or B, one sentence why>. Reply "fix" or "move on".
+```
+
+Option B is only offered when the remaining findings are MEDIUM or LOW **and** no downstream
+step depends on the broken behavior; a HIGH finding or a broken dependency leaves only "fix" or
+`blocked`. In an unattended run (`claude -p`, workflow) nobody can answer: write the same
+trade-off into the progress row, mark the step `blocked`, finish the other independent steps,
+and end the segment — the human decides on resume.
 
 **Completion is judged, not declared.** The driver's own "done" is a claim; the `/goal`
 evaluator (fresh model, reads only evidence) or a human reading the progress file confirms it.
@@ -214,8 +256,12 @@ prompt-based Stop hook with a fresh evaluator):
 /goal Every step S1–S5 in docs/<slug>-progress.md is `passed`, each row cites its Verify
 evidence, `<slug>/main` has the full suite green (<full verify cmd> output shown), and no test
 file was modified except the ones the steps add — or stop after 40 turns, or stop at the first
-`blocked` row.
+`blocked` row, or stop when the orchestrator has put a fix-vs-move-on decision to me and is
+waiting for my answer.
 ```
+
+Without that last clause the evaluator reads "asked the human a question" as "not done" and
+pushes the driver back into the loop it just stopped.
 
 Or a settings-level Stop hook (`type: "prompt"`) with the same condition for every session in the
 repo. A Stop hook is overridden after 8 consecutive blocks without progress; `/goal` stops the loop
@@ -251,7 +297,8 @@ blocks a teammate from marking a step done without proof.
 Every component above encodes an assumption about what the model can't do alone. After the first
 segment, look at what actually fired:
 
-- Did any step hit the cycle cap? If none did in 20+ steps, consider 2.
+- Did any step hit the cycle cap? If none did in 20+ steps, consider 3. Were extensions ever
+  granted, and did the extended cycles actually land the step? If not, stop granting them.
 - Did the reviewer ever catch something the Verify didn't? If never, the Verify blocks are strong —
   keep the reviewer only for high-stakes steps.
 - Did the session-start fast verify ever fail? If never, keep it (it's cheap); if often, the

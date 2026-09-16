@@ -34,8 +34,12 @@ Authoritative status: this table <or `<slug>-progress.json`>.
   concurrently.
 - One step per fresh worker; the reviewer re-runs Verify; a row is `passed` only with evidence cited.
 - Existing tests, the steps doc, and Verify blocks are read-only. No stubs.
-- Budget: 3 review cycles per step → else `blocked`, stop, surface a summary. Run turn budget:
-  <N> (`/goal … or stop after N turns`).
+- Budget: 4 review cycles per step; at most 2 more when cycles show measurable progress (log each
+  extension + reason); stuck → stop and give the human the fix-vs-move-on trade-off. Run turn
+  budget: <N> (`/goal … or stop after N turns`).
+- Severity routing: HIGH/MEDIUM findings → fix cycle. LOW findings → `gh issue create --label
+  "<slug>,low"` (URL in the Note) and move on; if `gh` is unavailable, list them under Deferred
+  issues below. A weakened/skipped test is always HIGH.
 - STOP before destructive steps and human-sign-off steps; require an explicit "go".
   <Name them: "S<k> = human sign-off. S<k+1> = DESTRUCTIVE (deletes …) — require go.">
 - Never auto-run paid/live operations (a deploy, a production migration, a paid eval, secret
@@ -67,6 +71,11 @@ Authoritative status: this table <or `<slug>-progress.json`>.
 <paste the graph from the steps doc>
 \```
 
+## Deferred issues
+> LOW findings filed and moved past (issue URL, or the finding itself when `gh` is unavailable),
+> plus anything the human chose to "move on" from. The cleanup step sweeps this list.
+- S<k>: <finding> — <gh issue URL | "no gh: <file:line, problem, fix>">.
+
 ## Failed approaches
 > One line each: step, what was tried, why it failed. Fresh workers read this so they don't repeat it.
 - S<k> attempt 1: <approach> — failed because <reason>.
@@ -82,7 +91,7 @@ Authoritative status: this table <or `<slug>-progress.json`>.
 - <date>: SETUP done. Worktree + integration branch created, progress seeded, initial commit <sha>. Next: S0.
 - <date>: S0 PASSED (1 cycle, <reviewer>). init.sh ok in fresh worktree; tripwire baseline 17. Merged <sha> → <slug>/main. Next: S1, S4 (parallel; depend S0 ✓).
 - <date>: S1 attempt 1 CHANGES_REQUESTED (2 issues: read.ts:42 null path; test asserts stub). Fixer dispatched.
-- <date>: S1 PASSED (2 cycles). `pytest -q tests/orders` 14 passed; tripwire 17→17. Merged <sha>. CARRY-FORWARD → S4: callers must handle NULL status until S6.
+- <date>: S1 PASSED (verdict PASS_WITH_ISSUES, 2 cycles). `pytest -q tests/orders` 14 passed; tripwire 17→17. 1 LOW filed: <gh url>. Merged <sha>. CARRY-FORWARD → S4: callers must handle NULL status until S6.
 ```
 
 ---
@@ -92,7 +101,7 @@ Authoritative status: this table <or `<slug>-progress.json`>.
 | Column | Pulls its weight by… |
 |---|---|
 | Status | the driver's gate: a step runs only when its deps are `passed` |
-| Attempts | surfaces a thrashing step before it hits the 3-cycle cap |
+| Attempts | surfaces a thrashing step before it hits the 4-cycle budget (extensions logged) |
 | Branch | where the work is, for a re-review or a discard |
 | Commit SHA | the merge point on the integration branch — the audit trail and the rollback unit |
 | Note | the **evidence** that justifies `passed`, plus **CARRY-FORWARD** constraints between steps (the thing a downstream step must not assume), which is where multi-step changes silently break |

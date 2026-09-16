@@ -104,13 +104,20 @@ A good segment brief tells the runtime to:
    - **Reviewer subagent** — the reviewer contract (§3): **re-run Verify**, read the test diff
      first, review against the checklist. Name the repo's reviewer agent per diff area in the
      brief (the script passes it as `agentType`, e.g. `schema-reviewer`); when the repo has none,
-     inline the contract. Return `VERDICT: PASS` / `CHANGES_REQUESTED` + numbered `file:line`
-     issues; never fix. For high-stakes steps, use the **3-vote consensus** review in
-     `workflow-patterns.md` (Pattern 4). Ask for a structured result (`schema`) so the script
-     branches on `verdict`, not on prose.
-   - **Fix loop** — on `CHANGES_REQUESTED`, a fresh subagent addresses the numbered issues, re-runs
-     Verify, re-reviews; cap at 3 cycles, then mark the step `blocked` and let the *segment finish
-     its other independent steps* before stopping — don't cancel unrelated work.
+     inline the contract. Return `VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED` +
+     numbered `[HIGH|MEDIUM|LOW] file:line` findings; never fix. For high-stakes steps, use the
+     **3-vote consensus** review in `workflow-patterns.md` (Pattern 4). Ask for a structured
+     result (`schema: {verdict, findings:[{severity,file,line,problem,fix}]}`) so the script
+     branches on `verdict` and `severity`, not on prose.
+   - **Fix loop** — only MEDIUM/HIGH findings trigger it: a fresh subagent addresses them, re-runs
+     Verify, re-reviews. Budget 4 cycles; the script may grant at most 2 more when the finding
+     count/severity dropped in the last two cycles (log the extension). LOW-only findings never
+     cost a cycle: a subagent files them with `gh issue create --label "<slug>,low"` (or appends
+     to the progress file's "Deferred issues" when `gh` is unavailable) and the step proceeds to
+     merge. Out of budget with no progress → mark the step `blocked` with the stuck trade-off
+     (remaining findings, what stays broken, who it blocks, fix-vs-move-on recommendation) written
+     into the progress row, and let the *segment finish its other independent steps* before
+     stopping — don't cancel unrelated work; the human decides on the next launch.
    - On PASS, a *non-isolated* subagent (the session's checkout, which stays on `<slug>/main`)
      merges the step branch, runs the **full** verify there, and **appends the row (status, SHA,
      evidence note) + a Log line to `<slug>-progress.md`**. Merges are serialized — one at a time.
@@ -119,7 +126,8 @@ A good segment brief tells the runtime to:
    gates due, Learnings to record. **Do not cross into the next (gated) segment.**
 
 This is the adversarial worker/reviewer pattern the workflow runtime is built for — the loop, the
-3-cycle cap, and the merge all live in the script Claude writes from this brief.
+severity routing, the 4(+2)-cycle budget, and the merge all live in the script Claude writes
+from this brief.
 
 ## Step 3 — Honor the runtime's behavior and limits
 

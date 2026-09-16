@@ -85,7 +85,8 @@ gets. Detect from the real source, never assumption:
 - **Mechanical guardrails** — linters, custom rules, pre-commit, `.claude/settings.json` hooks. If
   the change's key invariant has no mechanical check, S0 adds a **tripwire** (grep-test or lint).
 - **Codegen / generated artifacts** — a step touching the source MUST run the regen.
-- **Review setup** — `.claude/agents/`, review skills/commands, `CODEOWNERS`, PR templates.
+- **Review setup** — `.claude/agents/`, review skills/commands, `CODEOWNERS`, PR templates; is
+  the repo on GitHub with `gh` authenticated (`gh auth status`)? LOW review findings become issues.
 - **Branch / commit / PR conventions**, worktree setup (`.claude/worktrees/`, `worktree.baseRef`).
 - **Flag / rollout mechanism** — how this repo ships dark and rolls back.
 - **Runtime observability** — how a worker proves behavior end to end (dev server + `curl`,
@@ -182,13 +183,17 @@ Every fresh context runs the **session-start ritual** — `pwd`, explicit step b
 A **worker** implements one step, may not touch existing tests / the steps doc / files outside
 its set, leaves no stubs, runs its Verify, pastes quiet output, commits, stops. A fresh
 **reviewer** re-runs Verify, reads the test diff first, exercises user-visible behavior end to
-end, returns a verdict + severity-ranked `file:line` findings, never fixes. A fresh **fixer**
-addresses numbered issues. The **driver** merges on PASS in its own `<slug>/main` checkout, runs
-the full suite, writes the row with evidence *before* anything that could lose context, and stops
-at every gate, budget, blocker, or decision. Completion is **judged** (`/goal` evaluator or human
-reading the progress file), never declared. Budgets, stop conditions, hook recipes (`PreToolUse`
-read-only guard, `SessionStart` re-inject, `/goal` line, `TaskCompleted`), unattended-run
-mechanics, and the post-segment harness audit live in `harness-loop.md`.
+end, returns a verdict + `[HIGH|MEDIUM|LOW] file:line` findings, never fixes. **Only MEDIUM/HIGH
+findings stop the loop**; LOW findings are filed with `gh issue create` and the step moves on. A
+fresh **fixer** addresses the MEDIUM/HIGH findings — budget **4 cycles**, at most 2 more when
+cycles show measurable progress; stuck means the driver stops and hands the human a **fix vs.
+file-an-issue-and-move-on** trade-off with a recommendation, never a silent retry. Workers decide
+uncovered edge cases on their own strong recommendation (logged), asking only for
+product/irreversible forks. The **driver** merges in its own `<slug>/main` checkout, runs the
+full suite, writes the row with evidence *before* anything that could lose context, and stops at
+every gate, budget, blocker, or decision. Completion is **judged** (`/goal` evaluator or human
+reading the progress file), never declared. Budgets, severity policy, the stuck trade-off script,
+hook recipes, unattended-run mechanics, and the harness audit live in `harness-loop.md`.
 
 ## The step shape
 
@@ -248,9 +253,12 @@ gated** check — run at a boundary with human authorization, never inside an un
   platform for the fragile runtime. Keep one or two **always-on** reviewers (spec-conformance,
   test-integrity). A reviewer with `memory: project` accumulates recurring issues across steps.
 - Else `/code-review` if present, else a **fresh reviewer subagent** with the reviewer contract.
-- **Reviewers never edit.** Verdict + numbered `file:line` findings with severity and a fix.
-- **Merge, don't concatenate.** Blockers → majors → minors, deduplicated, contradictions visible.
-  High-stakes steps get several independent reviewers; one serious objection is CHANGES_REQUESTED.
+- **Reviewers never edit.** `VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED` + numbered
+  `[HIGH|MEDIUM|LOW] file:line — problem — fix`. Any MEDIUM/HIGH → CHANGES_REQUESTED; LOW-only →
+  PASS_WITH_ISSUES → `gh issue` per finding, merge, next step. A weakened test is always HIGH.
+- **Merge, don't concatenate.** HIGH → MEDIUM → LOW, deduplicated, contradictions visible.
+  High-stakes steps get several independent reviewers; one MEDIUM/HIGH objection is
+  CHANGES_REQUESTED.
 
 ## Execution conventions (bake into the driver)
 
