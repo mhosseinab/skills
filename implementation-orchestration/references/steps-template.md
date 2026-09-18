@@ -13,12 +13,19 @@ the worker→reviewer→fix loop and per-step rollback cheap.
 its context limit; large enough that spawn/review overhead doesn't dominate. If a worker had to
 compact, the step was too big.
 
+**The deployability rule:** every step declares a **Deploy delta** — `none`, or typed
+`codified(<repo config>) / scripted(<CLI line>) / manual(<console action>)`. Non-empty deltas are
+appended to `DEPLOY_DELTAS.md` by the integrator and are what the promotion window cap counts
+(`promotion.md` §2, §4). A step that silently needs an env change is a defect.
+
 **Before you write a single step, confirm:**
 
 - [ ] The plan's §4 forks are all decided — a step must never carry an open decision.
 - [ ] You know each step's **exact file set** (it drives the dependency graph and safe parallelism).
 - [ ] You have the repo's **real** bootstrap, fast + full test, build, lint commands from Phase 1.
 - [ ] You know how user-visible behavior is proven end to end (dev server + curl / browser / CLI).
+- [ ] You know the **hotspots** (files most steps touch) and where the **deploy target's truth**
+      lives (repo config / CLI / console) — from Phase 1.
 
 ---
 
@@ -69,6 +76,21 @@ is validated — `<flag/config gate>` keeps every earlier step dark until you fl
 | Tripwire (old path must not grow) | `<e.g. git grep -n "from legacy_state" -- src | wc -l>` | `0` (or the S0 baseline, decreasing) |
 | E2E proof | `<e.g. npm run e2e -- --grep orders>` / browser flow | <observation> |
 
+## Hotspots (serialized by the driver even when the graph says independent)
+
+> Files most steps touch: route/registry indexes, schema files, lockfiles, generated code, i18n
+> catalogs. Two steps touching one never run concurrently. Lockfiles and generated files are
+> regenerated at merge, not committed per step. If >25% of steps touch a hotspot, insert a
+> refactor-for-parallelism step (per-module registration, split schema) before the segment.
+
+```
+hotspots:
+  - src/routes/index.ts
+  - prisma/schema.prisma
+  - package-lock.json        # regenerate at merge
+  - src/generated/**         # regenerate at merge
+```
+
 ## Dependency graph (quick view)
 
 > The execution order, as a graph. The driver runs a step only when its prerequisites are `passed`.
@@ -85,26 +107,40 @@ Phase C (validate→cut)  all → S8(sign-off) → S9(destructive) → S10(flip)
 
 # Phase 0 — Harness (makes every later worker's first five minutes free)
 
-### S0 — Bootstrap script, tripwire, integration branch
-**Goal:** a fresh worktree becomes runnable with one command; the change's key invariant has a
-mechanical check; the integration branch exists.
-**Depends on:** none.
-**Edits:** `scripts/<slug>-init.sh`, `tests/<slug>_tripwire.<ext>` (new), `.worktreeinclude`,
-`.gitignore` (+ `.claude/worktrees/`), `docs/<slug>-progress.md` (SETUP line only).
+### S0 — Harness: bootstrap, env contract, tripwire, promotion tooling, subagents
+**Goal:** a fresh worktree becomes runnable with one command; the env contract probes real
+bindings; the change's key invariant has a mechanical check; promotion is gated by a script; the
+loop's subagents exist in the repo.
+**Depends on:** none. **Deploy delta:** codified(staging/preview environment config, if created).
+**Edits:** `scripts/<slug>-init.sh`, `scripts/promote-check.sh`, `<config schema / .env.example>`,
+`<validator module>`, `tests/<slug>_tripwire.<ext>` (new), `DEPLOY_DELTAS.md`, `docs/ARCHITECTURE.md`,
+`docs/decisions/ADR-0000-template.md`, `.claude/skills/explain/`, `.claude/skills/promote/`,
+`.claude/agents/*.md`, `.worktreeinclude`, `.gitignore`, `<rules doc>` (merge/tag conventions).
 
 \```
-Read <rules doc> and <CI workflow file> first. (1) Create `scripts/<slug>-init.sh`: install deps,
-copy/derive env files, start any services or a dev server the tests need, and exit non-zero with a
-one-line ERROR if anything is missing — idempotent, safe to rerun. (2) Add a tripwire test/lint
-check that fails when <the old path grows — e.g. a new import of `legacy_state` outside
-`<allowed dirs>`>; record today's baseline count as the ceiling so it only ratchets down. (3) Add
-`.claude/worktrees/` to `.gitignore` and a `.worktreeinclude` listing the gitignored files a
-worktree needs (`.env`, …). (4) Create branch `<slug>/main` from HEAD. Do not change application
-code. Run the Verify block and paste the ACTUAL output.
+Read <rules doc>, <CI workflow file>, and this skill's scaffold/ + agents/ first. (1) Bootstrap:
+`scripts/<slug>-init.sh` installs deps, derives env files, starts services/dev server the tests
+need; exits non-zero with one ERROR line if anything is missing; idempotent. (2) Env contract:
+declare every config key in <schema/.env.example>; add a boot-time validator that PROBES each
+binding (read/write probe per store, connectivity per service, schema version per DB) and fails
+fast; add a lint/tripwire that fails when code reads an undeclared key. (3) Tripwire for the
+change's invariant (<e.g. no new imports of `legacy_state` outside <dirs>>) with today's count as
+the ceiling. (4) Promotion tooling from scaffold/: `scripts/promote-check.sh` (fill the commands),
+`DEPLOY_DELTAS.md`, `.claude/skills/explain`, `.claude/skills/promote`, `docs/ARCHITECTURE.md`
+skeleton filled from plan §2/§3, ADR template. (5) Subagents: copy agents/*.md into
+`.claude/agents/`, replacing every <placeholder> with this repo's commands, rules-doc path and
+hotspots; drop agents for areas this repo doesn't have. (6) Record `hotspots:` and the
+squash-merge + `release/<slug>-N` tag convention in <rules doc>. (7) `.claude/worktrees/` in
+`.gitignore`; `.worktreeinclude` for `.env`-style files. (8) Create `<slug>/main` from HEAD. (9) If
+no staging/preview environment exists, create the cheapest one the platform offers and record its
+manifest. Do not change application code. Run the Verify block and paste the ACTUAL output.
 \```
 
 **Verify:** in a fresh worktree, `scripts/<slug>-init.sh && <fast verify>` → exit 0, `N passed`;
-`<tripwire cmd>` → prints the baseline and passes; `git branch --list '<slug>/main'` → present.
+validator against the staging manifest → all probes pass; validator with one key removed → fails
+with that key named; `<tripwire cmd>` → baseline printed, passes; `scripts/promote-check.sh HEAD`
+→ runs every item and reports PASS/FAIL per item (FAILs expected only for "no deltas yet");
+`ls .claude/agents | wc -l` ≥ <n>; `git branch --list '<slug>/main'` → present.
 
 ---
 
@@ -200,6 +236,7 @@ commit; migration hooks gone.
 | **Goal** | the single observable outcome — keeps the worker from over-building |
 | **Depends on** | drives the dependency graph and the "only when prereqs passed" gate |
 | **Edits** | the file set — lets the driver parallelize disjoint steps, serialize same-file ones, and lets the reviewer flag out-of-scope edits |
+| **Deploy delta** | `none` or typed `codified/scripted/manual` — the env change this step needs; appended to `DEPLOY_DELTAS.md`; counted by the window cap and checked by `promote-check` |
 | fenced **prompt** | pasted verbatim into a worker; self-contained; restates only the rules it touches; says what's forbidden |
 | **Verify** | real, quiet commands + expected result; run by the worker, **re-run by the reviewer** |
 
@@ -216,6 +253,8 @@ For each `S<n>`, confirm before you call the steps doc finished:
 - [ ] The Verify can't be satisfied by a stub or by editing a test (would the new test fail
       without the change?).
 - [ ] **Edits** is declared, and no two parallel-eligible steps share a file.
+- [ ] **Deploy delta** is declared (`none` counts); manual deltas are rare and justified.
+- [ ] Hotspot touches are ≤ 25% of steps, or a refactor-for-parallelism step precedes the segment.
 - [ ] The step fits one fresh worker session.
 - [ ] Anything destructive / sign-off / paid is in the last phase, gated.
 

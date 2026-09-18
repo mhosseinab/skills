@@ -43,7 +43,9 @@ Authoritative status: this table <or `<slug>-progress.json`>.
 - STOP before destructive steps and human-sign-off steps; require an explicit "go".
   <Name them: "S<k> = human sign-off. S<k+1> = DESTRUCTIVE (deletes …) — require go.">
 - Never auto-run paid/live operations (a deploy, a production migration, a paid eval, secret
-  rotation).
+  rotation). Promotion (`/promote`) is human-triggered and `promote-check`-gated.
+- Window cap: pause at unapplied deploy deltas ≥ <3> or unpromoted steps ≥ <8>; propose a
+  delta-free promotion instead of idling; never raise the cap. Hotspots: <list or "see steps doc">.
 
 ## ⚠️ Deferred verification gate (run before the sign-off / destructive steps)
 > Steps whose Verify needs live infra, a deploy, paid calls, or a production migration can't be fully
@@ -70,6 +72,14 @@ Authoritative status: this table <or `<slug>-progress.json`>.
 \```
 <paste the graph from the steps doc>
 \```
+
+## Promotions
+> One row per tag. `promote-check` result links, staging run id, prod deploy time. The ledger of
+> env changes is `DEPLOY_DELTAS.md`; this table is the release history.
+
+| Tag | SHA | Steps included | promote-check | Staging run | Prod | Brief |
+|---|---|---|---|---|---|---|
+| release/<slug>-1 | <sha> | S0–S4 | 9/9 PASS | <run id / smoke result> | <date> | <path> |
 
 ## Deferred issues
 > LOW findings filed and moved past (issue URL, or the finding itself when `gh` is unavailable),

@@ -40,8 +40,8 @@ an unattended run, pre-add the needed allow rules, then:
 /goal Every row S0–S5 in <docs path>/<slug>-progress.md is `passed` with its Verify evidence cited
 in the Note column, `<slug>/main` shows `<full verify cmd>` green in this transcript, and no
 existing test file was modified — OR a row is `blocked` — OR the orchestrator has put a
-fix-vs-move-on decision to me and is waiting for my answer — OR the next eligible step is S6
-(human sign-off) — or stop after <N> turns.
+fix-vs-move-on decision to me and is waiting for my answer — OR unapplied deploy deltas ≥ 3 OR
+unpromoted steps ≥ 8 — OR the next eligible step is S6 (human sign-off) — or stop after <N> turns.
 ```
 
 **The orchestrator prompt:**
@@ -70,10 +70,17 @@ DURABLE STATE (so a context compaction or a fresh session never loses your place
 SETUP (once, before S0 — skip if the progress file says SETUP is done):
 1. Read the steps doc's header + graph and the rules doc. Seed <slug>-progress.md with S0..S<n> =
    pending if not already seeded.
-2. Confirm the review entry point(s) and which you'll use PER AREA:
-   - <if the repo ships review agents/skills, list the diff-type → reviewer mapping here, e.g.
-     "schema/migration diff → <schema-review agent>; security-sensitive diff → <security reviewer>">
-   - otherwise: `/code-review` if present, else a FRESH reviewer subagent with the reviewer contract
+2. Confirm the review entry point(s) and which you'll use PER AREA (S0 installed this skill's
+   agents into .claude/agents/; repo-native reviewers take precedence where they exist):
+   - always-on: `test-integrity-reviewer`, `spec-conformance-reviewer`;
+   - by diff area: migrations → `migration-reviewer`; auth/crypto/IO boundary → `security-reviewer`;
+     API/proto/shared types → `contract-drift-reviewer`; queues/retries/handlers →
+     `idempotency-concurrency-reviewer`; state machines/persistence → `state-integrity-reviewer`;
+     hot paths → `performance-reviewer`; IaC/env/deploy delta → `infra-ops-reviewer`; UI →
+     `ui-conformance-reviewer`; mobile → `platform-reviewer`.
+   - Implementers by area: `api-implementer`, `schema-implementer`, `ui-implementer`,
+     `mobile-implementer`, `infra-implementer`, `contracts-implementer`; else `step-implementer`.
+   - If none exist: `/code-review` if present, else a FRESH reviewer subagent with the contract
      below.
    Record the mapping in the progress file. If a needed reviewer is missing, note it and fall back.
 3. Confirm the bootstrap and verify commands from the steps doc actually run here. Create the
@@ -128,13 +135,16 @@ worktree; SERIALIZE steps joined by an edge or that edit the same files. For eac
      independent reviewers; one MEDIUM/HIGH objection = CHANGES_REQUESTED.
 
 3) FEEDBACK LOOP:
-   - PASS or PASS_WITH_ISSUES, Verify green → in THIS session's checkout of `<slug>/main`, merge
-     `<slug>/S<N>` (rebase first if needed), run the FULL verify (<cmd>) — red means revert the
-     merge and treat as CHANGES_REQUESTED. For each LOW finding run
+   - PASS or PASS_WITH_ISSUES, Verify green → dispatch the INTEGRATOR (agent `integrator`, runs
+     in THIS session's checkout of `<slug>/main`): rebase `<slug>/S<N>` onto current main (a
+     conflict goes to `rebase-resolver`: resolve, or redo the step from current main — cap 2 —
+     never you); regenerate lockfiles/generated files; run the FULL verify (<cmd>) — red means
+     abort the merge and treat as CHANGES_REQUESTED; SQUASH-MERGE as `S<N>: <title>`; append the
+     step's Deploy delta to DEPLOY_DELTAS.md (status pending); for each LOW finding run
      `gh issue create --title "[<slug>] S<N>: <finding>" --body "<file:line, problem, fix, SHA>"
      --label "<slug>,low"` (or append to "Deferred issues" if gh is unavailable) and put the URLs
      in the Note. Record SHA + "passed" + the evidence note, go to (4). Never spend a fix cycle on
-     LOW-only findings.
+     LOW-only findings. Steps that touch a hotspot are merged and dispatched strictly one at a time.
    - CHANGES_REQUESTED → dispatch a FIXER (fresh subagent given the branch diff + the MEDIUM/HIGH
      findings + the Verify block): "Address every numbered finding, re-run Verify, paste output,
      commit." Then back to (2). Budget: 4 review cycles per step. If cycles 3–4 show measurable
@@ -155,7 +165,23 @@ worktree; SERIALIZE steps joined by an edge or that edit the same files. For eac
    - Update <slug>-progress.md (status, SHA, evidence note, CARRY-FORWARD if any, append to Log).
    - Compact your own context if it's large (your durable state is the progress file, not the
      transcript). Never let a worker compact — if one needed to, note "step too big" in Learnings.
+   - Check the WINDOW CAP: if unapplied deploy deltas ≥ <3> or unpromoted steps ≥ <8>, do not
+     dispatch further steps. Write the summary, and if a delta-free subset exists (all deltas
+     `none` since the last tag), propose a delta-free promotion; otherwise wait for me to run
+     `/promote`. Never raise the cap.
    - Move to the next eligible step(s).
+
+PROMOTION (only when I ask, e.g. "/promote" or "promote up to S<k>"):
+   - Dispatch `promotion-brief-writer` (fresh; artifacts only) for the window → one page with a
+     "Not verified" section, saved as docs/briefs/<tag>.md. Flagged steps (schema/auth/trust
+     boundary/money/deletes/third-party writes) must be ≤ 20% of the window's steps; if more,
+     STOP and tell me the flag rules need tightening.
+   - Dispatch `doc-truth-checker` on docs/ARCHITECTURE.md + touched ADRs.
+   - Dispatch `promote-checker`: `scripts/promote-check.sh <sha>` → PASS/FAIL per item. Any FAIL
+     → report, no tag.
+   - All PASS → I read the brief and deep-read flagged steps via /explain; on my "go", tag
+     `release/<slug>-<n>`, deploy to STAGING, run the seeded smoke, and STOP. I deploy prod (or
+     say "go prod"); then mark the window's deltas applied-prod and add the Promotions row.
 
 HARD GATES (never violate):
 - Respect the dependency graph — start a step only when its prerequisites are "passed"; run
@@ -166,9 +192,12 @@ HARD GATES (never violate):
 - STOP and require my explicit "go" before any DESTRUCTIVE step (file/data deletes, infra
   decommission, secret rotation, irreversible migration) and before any HUMAN-SIGN-OFF step
   (validation/dogfood/load test). Never auto-run a paid operation, a deploy, or a production
-  migration — surface that I must run/authorize them.
+  migration — surface that I must run/authorize them. Never deploy a tag to production yourself;
+  never release the window cap by changing its numbers.
 - <List the specific destructive/sign-off step numbers here, e.g. "S8 is a HUMAN sign-off and S9 is
   DESTRUCTIVE — STOP before S9 and require my explicit go.">
+- A hotfix on a deployed tag creates row `S-hotfix` whose merge-back into `<slug>/main` runs before
+  any other step.
 - Out of budget (4 cycles + at most 2 logged extensions on a step, or the run's turn budget) →
   the stuck trade-off above, or blocked + summary. Never a silent "one more try".
 

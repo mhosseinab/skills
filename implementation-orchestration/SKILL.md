@@ -1,9 +1,9 @@
 ---
-name: migration-orchestration
-description: "Plan and orchestrate a large multi-step, multi-PR change — migration, refactor, decommission, schema change, dependency upgrade, or a greenfield build too big for one PR — as an agent harness loop: ordered, independently verifiable steps driven by a fresh-context worker → independent reviewer → fix loop with durable file-based state. Picks the driver (Claude Code dynamic workflow, in-context subagent orchestrator under /goal, or a /batch sweep) by decision tree and discovers the repo's own bootstrap/test/lint/CI/worktree conventions at runtime. Use for 'plan the X migration', 'break this refactor into reviewable steps', 'turn this into a workflow', 'run this as a loop overnight'. Not for a one-PR change or for executing one already-written step."
+name: implementation-orchestration
+description: "Plan and orchestrate a substantial piece of work — implement a PRD or spec, or run a migration, refactor, decommission, schema change, dependency upgrade, or greenfield build too big for one PR — as an agent harness loop: ordered, independently verifiable steps driven by a fresh-context worker → independent reviewer → fix loop with durable file-based state. Picks the driver (Claude Code dynamic workflow, in-context subagent orchestrator under /goal, or a /batch sweep) by decision tree and discovers the repo's own bootstrap/test/lint/CI/worktree conventions at runtime. Use for 'implement this PRD', 'plan the X migration', 'break this refactor into reviewable steps', 'turn this into a workflow', 'run this as a loop overnight'. Not for a one-PR change or for executing one already-written step."
 ---
 
-# Migration & Refactor Orchestration
+# Implementation Orchestration
 
 Large changes succeed when they are **planned as a sequence of small, independently verifiable
 steps** and **executed through a fresh-context worker → independent reviewer → fix loop** whose
@@ -27,9 +27,9 @@ Three ideas carry the method — every rule below protects one of them:
 
 ## Use this when / don't
 
-**Use it** to plan or scope a large change, break one into ordered reviewable steps, get a
-workflow / subagent / loop execution plan (including unattended runs), or backfill prompts, a
-driver or a tracker onto an existing plan.
+**Use it** to plan or scope a substantial build or change (a PRD/feature, migration, refactor,
+decommission), break one into ordered reviewable steps, get a workflow / subagent / loop execution
+plan (including unattended runs), or backfill prompts, a driver or a tracker onto an existing plan.
 
 **Don't use it** for a one-PR change (edit directly) or for *running* one already-written step.
 One mechanical transformation over many files with no ordering ("convert 400 components to TS")
@@ -44,9 +44,13 @@ id (`pg-partitioning`, `auth-extraction`).
 | File | Role | Holds |
 |---|---|---|
 | `<slug>-plan.md` | **the why** | rationale, scope + boundary, current state (verified `file:line`), harness facts, target architecture, design forks resolved, phased rollout, decommission checklist, risks/rollback, acceptance criteria with evidence |
-| `<slug>-implementation-steps.md` | **the how** | ordered `S0..Sn` (S0 = harness), each with Goal, Depends-on, **Files**, a paste-ready prompt, a real Verify block; the dependency graph; the rules prompts restate. **Read-only for workers.** |
+| `<slug>-implementation-steps.md` | **the how** | ordered `S0..Sn` (S0 = harness), each with Goal, Depends-on, **Files**, **Deploy delta**, a paste-ready prompt, a real Verify block; the dependency graph; `hotspots:`; the rules prompts restate. **Read-only for workers.** |
 | `<slug>-workflow.md` **or** `<slug>-orchestrator-prompt.md` | **the driver** | how to run the steps — a **dynamic workflow** (segmented at every gate) or an **in-context orchestrator** (inline gates, under `/goal`) — implementing the loop contract |
-| `<slug>-progress.md` | **durable state** | `S0..Sn` status table (status/attempts/branch/SHA/evidence note), rules + budgets, deferred gates, graph, failed approaches, learnings, append-only log |
+| `<slug>-progress.md` | **durable state** | `S0..Sn` status table (status/attempts/branch/SHA/evidence note), rules + budgets, deferred gates, graph, promotions (tags), failed approaches, learnings, append-only log |
+
+Plus, in the repo: `DEPLOY_DELTAS.md` (the env-change ledger), `docs/ARCHITECTURE.md` + `docs/decisions/`
+(legibility), and the repo-specialized subagents under `.claude/agents/` (installed by S0 from this
+skill's `agents/`).
 
 Templates under `references/` — **read the matching one before writing each file**:
 
@@ -57,6 +61,13 @@ Templates under `references/` — **read the matching one before writing each fi
 - `references/workflow-template.md` (driver A) · `references/orchestrator-template.md` (driver B,
   `/goal`, agent-teams variant)
 - `references/workflow-patterns.md` — fan-out → refute → synthesize briefs for grounding/planning
+- `references/promotion.md` — **integration & promotion**: squash-merge + hotspots, deploy deltas +
+  env contract, tag-based promotion with `promote-check`, window cap, promotion brief + flag
+  budget, legibility on demand, hotfix path, audit metrics. **Read before Phase 3.**
+- `agents/README.md` — the subagent set this skill ships (implementers, reviewers, loop mechanics,
+  promotion/legibility, grounding) and how S0 installs them into `.claude/agents/`.
+- `scaffold/` — files S0 drops into the repo: `/explain` and `/promote` skills,
+  `scripts/promote-check.sh`, `DEPLOY_DELTAS.md`, `docs/ARCHITECTURE.md`, ADR template.
 
 ## Operating procedure
 
@@ -91,6 +102,12 @@ gets. Detect from the real source, never assumption:
 - **Flag / rollout mechanism** — how this repo ships dark and rolls back.
 - **Runtime observability** — how a worker proves behavior end to end (dev server + `curl`,
   browser, CLI, logs).
+- **Deploy target truth** — where the environment's truth lives (repo config like `wrangler.toml`
+  / compose / Terraform; CLI-only secrets; console-only settings); whether a **staging/preview
+  environment** exists; how deploys and rollbacks happen today. Write the answer into plan §2 —
+  it decides whether `promote-check` can be real (see `promotion.md`, hidden assumption).
+- **Hotspots** — files most steps will touch (route/registry indexes, schema, lockfile, generated
+  code). They set the parallelism ceiling.
 
 ```bash
 ls CLAUDE.md AGENTS.md .cursorrules CONTRIBUTING.md 2>/dev/null
@@ -123,7 +140,11 @@ Ordered `S0..Sn`, each landing, verifying and committing on its own. **S0 is the
 set**, paste-ready prompt, real Verify. Draw the **dependency graph** (it doubles as the
 parallelism plan — disjoint files + no edge = concurrent); ship early steps dark behind a flag
 (no flag mechanism → additive-only changes, don't invent a framework); destructive and sign-off
-steps **last**. Size each step for **one fresh worker session**. Validate with Pattern 3.
+steps **last**. Size each step for **one fresh worker session**. Every step declares its
+**Deploy delta** (`none | codified | scripted | manual`); non-empty deltas are what the window cap
+counts. S0 also installs the harness in `promotion.md` §8 (env contract, hotspots, ledger,
+`promote-check`, `/explain`, `/promote`, docs skeleton, subagents). **Hotspot gate:** if >25% of
+steps touch a hotspot, insert a refactor-for-parallelism step first. Validate with Pattern 3.
 **Done when** every Verify runs without the next step; every prompt names files to read, restates
 only its rules, and says what is forbidden; every Verify is quiet exact commands + expected
 results (fast in the loop, full at merge, e2e for user-visible behavior) that a stub or an edited
@@ -141,7 +162,7 @@ Seed `S0..Sn = pending` (`pending | in_progress | passed | blocked`), rules + bu
 deferred gate. **Commit the four docs** so the start is a known SHA. **Done when** the docs agree
 (slug, ids, graph) and you can hand over a 3-line summary + how to start: `ultracode:` / "use a
 workflow" for a segment; the `/goal` line + pasted prompt (or `claude -p "/goal …"`) for the
-orchestrator.
+orchestrator; `/promote` when the first window is ready.
 
 ## Choosing the driver (decision tree)
 
@@ -195,6 +216,22 @@ every gate, budget, blocker, or decision. Completion is **judged** (`/goal` eval
 reading the progress file), never declared. Budgets, severity policy, the stuck trade-off script,
 hook recipes, unattended-run mechanics, and the harness audit live in `harness-loop.md`.
 
+## Integration & promotion, in one paragraph (full spec: `references/promotion.md`)
+
+Merging and deploying are **separate acts**. The `integrator` squash-merges each passed step onto
+`<slug>/main` (one commit per step; hotspots serialized; generated files regenerated at merge;
+conflicts rebased by the fixer or the step redone — never by you). Every step's **Deploy delta**
+lands in `DEPLOY_DELTAS.md`; S0 ships an **env contract** whose validator probes bindings, not just
+keys. **Promotion is a tag** (`release/<slug>-N`) that `promote-check` must pass (full suite, env
+validator on staging, tripwire, no test tampering, `down` for every migration, all deltas applied
+on staging, ancestry of deployed tags, doc-truth) → staging → seeded smoke → prod; rollback is the
+previous tag. The loop **pauses at unapplied deltas ≥ 3 or unpromoted steps ≥ 8** and may propose
+delta-free promotions rather than idle. You read **one one-page brief per segment** (fresh agent,
+from artifacts, with a "Not verified" section) and deep-read only **flagged steps (≤ 20%)** with
+`/explain`; the map (`docs/ARCHITECTURE.md`) and ADRs are maintained by the loop, ship only with
+the code they describe, and are spot-checked against code at every promotion. Hotfixes branch
+from the deployed tag and merge back as `S-hotfix` before anything else.
+
 ## The step shape
 
 | Field | Why |
@@ -203,12 +240,14 @@ hook recipes, unattended-run mechanics, and the harness audit live in `harness-l
 | **Goal** | the single observable outcome |
 | **Depends on** | the graph edge; the "only when prereqs passed" gate |
 | **Files** | the declared set — **what makes parallelism safe**; overlapping sets never run concurrently; the reviewer flags out-of-set edits |
+| **Deploy delta** | `none` or typed `codified(...) / scripted(...) / manual(...)` — appended to `DEPLOY_DELTAS.md`; what the window cap and `promote-check` count |
 | fenced **prompt** | pasted verbatim into a worker; self-contained; restates only its rules; says what is forbidden |
 | **Verify** | real, quiet commands + expected result; run by the worker, **re-run by the reviewer** |
 
 > ### S2 — Add the `status` column (nullable, backfilled) — expand phase
 > **Goal:** the new column exists and is populated; the app still reads the old path.
 > **Depends on:** S1. **Files:** `migrations/0007_add_status.sql`, `tests/db/test_0007.py`.
+> **Deploy delta:** codified(`migrations/0007` — runs via the deploy pipeline; `down` verified).
 > ```
 > Read migrations/0006_*.sql and tests/db/test_0006.py first. Add a migration that adds
 > `orders.status` as NULLABLE with a default, plus a backfill from `orders.legacy_state`. Do NOT
@@ -248,11 +287,13 @@ gated** check — run at a boundary with human authorization, never inside an un
 
 ## Review routing
 
-- Repo review agents/skills → route **by diff area**, dispatch matching ones **concurrently** (in a
-  workflow, as `agentType`): security for auth/crypto/IO boundaries, schema for migrations,
-  platform for the fragile runtime. Keep one or two **always-on** reviewers (spec-conformance,
-  test-integrity). A reviewer with `memory: project` accumulates recurring issues across steps.
-- Else `/code-review` if present, else a **fresh reviewer subagent** with the reviewer contract.
+- This skill ships a reviewer set in `agents/` (S0 installs and specializes them): **always-on**
+  `test-integrity-reviewer` + `spec-conformance-reviewer`; by diff area `security-reviewer`,
+  `migration-reviewer`, `contract-drift-reviewer`, `idempotency-concurrency-reviewer`,
+  `state-integrity-reviewer`, `performance-reviewer`, `infra-ops-reviewer`,
+  `ui-conformance-reviewer`, `platform-reviewer`. Route **by diff area**, dispatch matching ones
+  **concurrently** (in a workflow, as `agentType`). Reviewers carry `memory: project` so recurring
+  issues accumulate across steps. Repo-native review agents take precedence where they exist.
 - **Reviewers never edit.** `VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED` + numbered
   `[HIGH|MEDIUM|LOW] file:line — problem — fix`. Any MEDIUM/HIGH → CHANGES_REQUESTED; LOW-only →
   PASS_WITH_ISSUES → `gh issue` per finding, merge, next step. A weakened test is always HIGH.
@@ -264,7 +305,9 @@ gated** check — run at a boundary with human authorization, never inside an un
 
 - **Branch per step** off `<slug>/main`, in a worktree where supported (`isolation: worktree`,
   `claude --worktree`). The driver stays on `<slug>/main`; workers branch explicitly (worktrees
-  don't branch from the integration branch on their own). Trunk via a normal PR at the end.
+  don't branch from the integration branch on their own). **Squash-merge** per step (`S<N>: title`);
+  hotspots serialized; generated files regenerated at merge. Trunk via promotion tags, then a
+  normal PR at the end.
 - **One step per fresh worker; a fresh subagent per fix** — the lever against one-shotting and
   the main context-hygiene win.
 - **Plan before acting** on high-blast-radius steps (schema, auth, trust boundaries, anything
@@ -290,7 +333,8 @@ gated** check — run at a boundary with human authorization, never inside an un
 Always: prerequisites `passed` before a step starts; no overlapping file sets concurrently; never
 skip a Verify; never advance past a non-`passed` step; never weaken a rule, test or Verify to pass
 a check — escalate; a step needing an architectural/product decision is `blocked` with the
-question written down, not retried.
+question written down, not retried. **Promotion is human-triggered and `promote-check`-gated;
+the loop never deploys a tag on its own**, and never releases the window cap by raising it.
 
 ## Long horizons: expand steps phase by phase
 
@@ -325,5 +369,11 @@ exists.* Say in the plan which phases are stubs.
 - **Undeclared file sets** → two workers edit the same file.
 - **Destructive-first ordering** → irreversible goes last, gated.
 - **Bloated prompts** → only the rules the step touches; files by path.
+- **Green wall** — checks green, prod broken → probing validator, staging on seeded data, same
+  tag on staging first.
+- **Brief fatigue** — the human rubber-stamps → one page, flag budget ≤ 20%, brief-to-tag alarm.
+- **Frozen window / big-bang promotion** — cap raised until deltas pile up → delta-free
+  promotions, never a higher cap.
+- **Legibility theater** — map drifts from code → docs ship with code, doc-truth in the gate.
 - **Over-built harness** — every rule encodes an assumption about the model; drop what wasn't
   load-bearing after a smooth segment.

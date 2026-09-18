@@ -22,6 +22,15 @@ gate moves instead.
 | **Reviewer** | fresh subagent per review | zero history | re-runs Verify, reviews the diff skeptically, returns a verdict; never fixes |
 | **Fixer** | fresh subagent (or the worker resumed) | the diff + the review issues | addresses numbered issues, re-runs Verify |
 | **Evaluator** | `/goal` (or a Stop hook) | `/goal` and prompt hooks see only the transcript; a command hook can grep the progress file | decides whether the *run's* completion condition holds; keeps the driver going |
+| **Integrator** | subagent in the driver's `<slug>/main` checkout | the step branch + progress file | rebases, squash-merges, runs the full verify, files LOW issues, writes the progress row |
+| **Rebase-resolver** | fresh subagent | the step branch + current `main` | resolves a conflict or decides to redo the step (cap 2) |
+| **Promotion-brief writer** | fresh subagent per promotion window | artifacts only: commits, rows, deltas, test diffs | writes the one-page brief with a "Not verified" section |
+| **Promote-checker** | subagent in the driver's checkout | candidate SHA, staging manifest, ledger | runs `promote-check`; PASS/FAIL per item; never deploys prod |
+| **Doc-truth checker** | fresh subagent | `docs/ARCHITECTURE.md`, ADRs, code | confirms/refutes 5 random doc claims against code |
+| **Explainer** | `/explain` → subagent | code + digests | walks the human through a module or a step diff on demand |
+
+Each role has a ready subagent definition under this skill's `agents/` (see `agents/README.md`);
+S0 installs and specializes them into the repo's `.claude/agents/`.
 
 The point of the split: an agent grading its own output skews positive (Anthropic's harness work:
 self-graded agents confidently praise their own output); an agent that holds the loop *and* writes
@@ -178,12 +187,17 @@ found the worker's *approach* wrong, so the fix isn't anchored on it.
 | Turns per unattended run | `/goal … or stop after N turns` (N ≈ 6 × steps in segment) | `/goal` condition / orchestrator prompt |
 | Turns per subagent | `maxTurns` on the subagent, or an instruction | subagent frontmatter / prompt |
 | Agents per workflow run | size guideline (`small` <5, `medium` <15, `large` <50) | `/config workflowSizeGuideline` |
+| Redo of a conflicting step | 2 → stuck trade-off | `rebase-resolver`; progress Log |
+| Promotion window | pause at unapplied deploy deltas ≥ 3 **or** unpromoted steps ≥ 8; propose a delta-free promotion instead of idling; never raise the cap | driver; `/goal` clause; `promotion.md` §4 |
+| Flag budget per segment | ≤ 20% of steps flagged for human deep-read; above → segment not promotable until flag rules tighten | `promotion.md` §5 |
+| Manual deploy deltas per promotion | ≤ 2 | `promote-check` item 9 |
 | Wall clock / cost | gauge on a 2–3-step slice first; watch `/workflows` or `/goal` status | human |
 
 **Stop (and surface a summary) when:** every step in the segment is `passed`; a step hits its
 cycle cap without measurable progress; a worker reports a blocker; a step needs a
 product/architecture decision; the next eligible step is a human-sign-off or destructive gate;
-the turn/agent budget is spent; or the starting state can't be made green. Never a silent "one
+the turn/agent budget is spent; the **promotion window cap** is reached (propose a delta-free
+promotion in the summary if one exists); or the starting state can't be made green. Never a silent "one
 more try" past a budget — extensions are explicit, bounded, and logged.
 
 **Stuck means: offer the trade-off, don't grind.** When a step is stuck (cap reached with no
@@ -257,7 +271,7 @@ prompt-based Stop hook with a fresh evaluator):
 evidence, `<slug>/main` has the full suite green (<full verify cmd> output shown), and no test
 file was modified except the ones the steps add — or stop after 40 turns, or stop at the first
 `blocked` row, or stop when the orchestrator has put a fix-vs-move-on decision to me and is
-waiting for my answer.
+waiting for my answer, or stop when unapplied deploy deltas ≥ 3 or unpromoted steps ≥ 8.
 ```
 
 Without that last clause the evaluator reads "asked the human a question" as "not done" and
@@ -292,7 +306,24 @@ blocks a teammate from marking a step done without proof.
   `<slug>/main` and have each worker run `git switch -c <slug>/S<N> <slug>/main` first. Merge in
   the driver's checkout, not in a worktree.
 
-## 10. Harness audit (run after the first segment)
+## 10. Integration & promotion (summary — the spec is `promotion.md`)
+
+- **Merge = squash per step** onto `<slug>/main` in the driver's checkout, after the full verify,
+  by the `integrator`. Hotspots (declared in S0) serialize otherwise-independent steps; lockfiles
+  and generated files are regenerated at merge. Conflict → `rebase-resolver`: rebase, or redo the
+  step from current `main` (cap 2), never a human merge.
+- **Deploy delta per step** → `DEPLOY_DELTAS.md`; env contract + probing validator from S0.
+- **Promotion = tag + `promote-check`** (9 items, `promotion.md` §3) → staging → seeded smoke →
+  prod; rollback = previous tag. The loop never deploys prod; the human triggers `/promote`.
+- **Window cap** (deltas ≥ 3 or steps ≥ 8) is a stop condition; the loop proposes delta-free
+  promotions rather than idling; the cap is never raised to release it.
+- **Human reads** one one-page brief per segment (`promotion-brief-writer`, from artifacts, "Not
+  verified" section) + flagged steps (≤ 20%) with `/explain`. Map + ADRs ship with the code they
+  describe; `doc-truth-checker` runs in the gate.
+- **Hotfix**: branch from the deployed tag → fix → tag → deploy; `S-hotfix` merge-back runs before
+  any other step; `promote-check` asserts every deployed tag is an ancestor of the candidate.
+
+## 11. Harness audit (run after the first segment)
 
 Every component above encodes an assumption about what the model can't do alone. After the first
 segment, look at what actually fired:
@@ -306,4 +337,6 @@ segment, look at what actually fired:
 - Did workers ever compact? If yes, steps are too big.
 
 Remove what wasn't load-bearing; strengthen what caught real problems. Record the audit in the
-progress file's Learnings.
+progress file's Learnings. Add the promotion signals from `promotion.md` §9: flag rate,
+brief-to-tag interval, loop idle %, hotspot-touch rate, redo count, validator failures caught on
+staging, `hotfix/*` age.

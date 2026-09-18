@@ -97,14 +97,19 @@ A good segment brief tells the runtime to:
    - Each step runs the full loop below and merges on PASS before its dependents become eligible.
 
    Per step, the workflow spawns:
-   - **Worker subagent** — the worker contract (`harness-loop.md` §2): implement ONLY this step
-     (its prompt from the steps doc), restate the project rules it touches, no edits to tests/steps
-     doc, no stubs, run any codegen trigger, **run the step's fast Verify and paste the actual
-     output**, commit on a per-step branch, append its Log line, stop.
+   - **Worker subagent** — the area implementer (`agentType`: `api-implementer`,
+     `schema-implementer`, `ui-implementer`, `mobile-implementer`, `infra-implementer`,
+     `contracts-implementer`, else `step-implementer`) under the worker contract
+     (`harness-loop.md` §2): implement ONLY this step, restate the project rules it touches, no
+     edits to tests/steps doc, no stubs, run any codegen trigger, **run the step's fast Verify and
+     paste the actual output**, commit on a per-step branch, append its Log line, stop.
    - **Reviewer subagent** — the reviewer contract (§3): **re-run Verify**, read the test diff
-     first, review against the checklist. Name the repo's reviewer agent per diff area in the
-     brief (the script passes it as `agentType`, e.g. `schema-reviewer`); when the repo has none,
-     inline the contract. Return `VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED` +
+     first, review against the checklist. Name the reviewer agents per diff area in the brief
+     (the script passes them as `agentType`): always `test-integrity-reviewer` +
+     `spec-conformance-reviewer`, plus the area reviewer(s) S0 installed (`migration-reviewer`,
+     `security-reviewer`, `contract-drift-reviewer`, `idempotency-concurrency-reviewer`,
+     `state-integrity-reviewer`, `performance-reviewer`, `infra-ops-reviewer`,
+     `ui-conformance-reviewer`, `platform-reviewer`); inline the contract only when none exist. Return `VERDICT: PASS | PASS_WITH_ISSUES | CHANGES_REQUESTED` +
      numbered `[HIGH|MEDIUM|LOW] file:line` findings; never fix. For high-stakes steps, use the
      **3-vote consensus** review in `workflow-patterns.md` (Pattern 4). Ask for a structured
      result (`schema: {verdict, findings:[{severity,file,line,problem,fix}]}`) so the script
@@ -118,12 +123,20 @@ A good segment brief tells the runtime to:
      (remaining findings, what stays broken, who it blocks, fix-vs-move-on recommendation) written
      into the progress row, and let the *segment finish its other independent steps* before
      stopping — don't cancel unrelated work; the human decides on the next launch.
-   - On PASS, a *non-isolated* subagent (the session's checkout, which stays on `<slug>/main`)
-     merges the step branch, runs the **full** verify there, and **appends the row (status, SHA,
-     evidence note) + a Log line to `<slug>-progress.md`**. Merges are serialized — one at a time.
-     A red full suite on the integration branch reverts the merge and marks the step `blocked`.
-3. Stop at the segment's last step and surface a summary: rows passed/blocked, SHAs, deferred
-   gates due, Learnings to record. **Do not cross into the next (gated) segment.**
+   - On PASS, a *non-isolated* `integrator` agent (the session's checkout, which stays on
+     `<slug>/main`) rebases the step branch (conflict → `rebase-resolver`: resolve or redo the step,
+     cap 2), regenerates lockfiles/generated files, runs the **full** verify, **squash-merges** as
+     `S<N>: <title>`, appends the Deploy delta to `DEPLOY_DELTAS.md`, and **appends the row (status,
+     SHA, evidence note) + a Log line to `<slug>-progress.md`**. Merges are serialized — one at a
+     time; hotspot steps are dispatched one at a time. A red full suite aborts the merge and marks
+     the step `blocked`.
+   - **Window cap:** before dispatching each step, count unapplied deltas and unpromoted steps;
+     at ≥ 3 / ≥ 8 stop dispatching, finish in-flight steps, and end the segment with a summary
+     that names a delta-free promotion if one exists. The script never tags or deploys.
+3. Stop at the segment's last step and surface a summary: rows passed/blocked, SHAs, deltas
+   pending, deferred gates due, Learnings to record. **Do not cross into the next (gated)
+   segment.** Promotion (`/promote`: brief → doc-truth → `promote-check` → tag → staging) is a
+   separate, human-launched run or skill, never part of an execution segment.
 
 This is the adversarial worker/reviewer pattern the workflow runtime is built for — the loop, the
 severity routing, the 4(+2)-cycle budget, and the merge all live in the script Claude writes

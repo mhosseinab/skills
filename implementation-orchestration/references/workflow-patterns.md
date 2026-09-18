@@ -144,6 +144,30 @@ Shape: `pipeline()` worker→review→fix; `parallel()` fan-out for independent 
 review; merge + progress write at the end. Save as `/<slug>-exec-seg<N>` and parameterize the step
 range + `runId` via `args`.
 
+## Pattern 5 — Promotion window (brief → doc-truth → promote-check; never deploys prod)
+
+*Serves `promotion.md` §3–§5. A human-launched run per promotion window. It produces the decision
+inputs and stops; the tag and the prod deploy are the human's.*
+
+```
+ultracode: Prepare promotion of <slug>/main at <sha> (window: steps <range> since tag <last tag>).
+In parallel: (a) agentType promotion-brief-writer — from artifacts only (squash commits in the
+window, progress rows, Deploy delta fields, test-file diffs, tripwire counts) write a ONE-PAGE
+brief to docs/briefs/release-<slug>-<n>.md with sections: changes by module, deploy deltas (typed,
+status), decisions workers made (ADR links), risk flags, 10-minute manual test script, NOT
+VERIFIED; flag steps touching schema/auth/trust boundary/money/deletes/third-party writes and
+report the flag rate; (b) agentType doc-truth-checker — pick 5 claims from docs/ARCHITECTURE.md
+and touched ADRs, confirm or refute each against code with file:line; (c) agentType
+promote-checker — run scripts/promote-check.sh <sha> and return PASS/FAIL per item with evidence.
+Then a reconcile agent: if flag rate > 20% or any check FAILED or any doc claim refuted → output
+NOT PROMOTABLE with the exact blockers; else output PROMOTABLE with the brief path and the
+flagged steps to deep-read. Do NOT tag, do NOT deploy.
+```
+
+Shape: `parallel()` of three agents → reconcile at a barrier. Save as `/<slug>-promote-prep`. The
+`/promote` skill (scaffold) runs this, then waits for the human's "go" before tagging and deploying
+to staging.
+
 ---
 
 ## How these fit the skill's flow
@@ -154,6 +178,7 @@ range + `runId` via `args`.
 | Phase 2: design forks / plan (§3–4) | Pattern 2 | several angles weighed adversarially → a more trustworthy decision |
 | Phase 3: decompose / graph | Pattern 3 | catches weak verifiers, bad edges, file overlaps → safe parallel execution |
 | Phase 4–5: execute a segment | Pattern 4 | parallel where independent; consensus review where it's risky; evidence in the file |
+| Promotion window | Pattern 5 | brief, doc-truth and gate produced in parallel by fresh agents; the human decides, the loop never deploys prod |
 
 Each is `args`-parameterizable (slug, paths, step range, run id) so a saved workflow reruns across
 segments and migrations. Gates between phases stay human boundaries — these patterns make each
