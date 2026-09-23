@@ -10,10 +10,10 @@ Explain `$ARGUMENTS` for a maintainer who did not write this code.
 
 Resolve the target: a path or module → read it and its callers two levels out; `S<N>` → find the
 squash commit `S<N>:` on `<slug>/main` (`git log --oneline --grep '^S<N>:'`) and explain the diff
-plus its progress row; a question → find the entry point and follow the code.
+plus its step record (`docs/progress/<slug>/steps/S<N>.md`); a question → find the entry point and follow the code.
 
-Build the explanation from code. Use `docs/ARCHITECTURE.md`, `docs/decisions/` and the progress
-Log only as pointers; where they disagree with the code, say so explicitly.
+Build the explanation from code. Use `docs/ARCHITECTURE.md`, `docs/decisions/`, the step records and the progress
+log only as pointers; where they disagree with the code, say so explicitly.
 
 Output ≤ 1 screen: what it does · where (5–10 `file:line` anchors in reading order) · invariants &
 risks · how to debug it at 02:00 · docs that disagree · for a step: what changed, why, what a

@@ -20,8 +20,10 @@ deltas per release*, not a better brief. Write the answer into plan §2 "Harness
 ## 1. Integration (machine speed)
 
 - **Squash-merge each passed step** onto `<slug>/main`, commit message `S<N>: <title>` — one
-  commit per step. `git revert <sha>` undoes a step; `bisect` works at step granularity; the
-  progress table maps 1:1 to history. Merges run in the driver's checkout (`integrator` agent),
+  commit per step. `git revert <sha>` undoes a step (the integrator, in record mode, then sets its row `blocked` and
+  appends the revert under the record's *Later*); `bisect` works at step granularity. `progress:`
+  commits carry state only, never code, so the `S<N>:` commits still map 1:1 to the status table,
+  and each row links the step record for that commit. Merges run in the driver's checkout (`integrator` agent),
   after the **full** verify.
 - **Hotspots.** S0 declares `hotspots:` (route/registry indexes, schema files, lockfiles,
   generated code, i18n catalogs). The driver serializes any two steps touching a hotspot even if
@@ -82,7 +84,7 @@ the platform offers; "we'll test on prod" is a hard gate, not a default.
 ## 4. Window cap (what keeps `main` promotable)
 
 The loop **pauses** when *unapplied deploy deltas ≥ 3* **or** *unpromoted steps ≥ 8* (tune per
-repo; record the numbers in the progress file). Delta-free steps are cheap to promote, so the
+repo; record the numbers in the progress main file's gates and Window). Delta-free steps are cheap to promote, so the
 loop may **propose a delta-free promotion** (tag + deploy with zero env work) to release the cap
 instead of idling. Never release the cap by raising it — that recreates big-bang promotion.
 
@@ -91,7 +93,7 @@ instead of idling. Never release the cap by raising it — that recreates big-ba
 ## 5. What the human reads (≈20–30 min per segment)
 
 - **One promotion brief**, one page, written by a **fresh** `promotion-brief-writer` from
-  artifacts only (squash commits, progress rows, delta fields, test-file diffs, tripwire counts),
+  artifacts only (squash commits, step records, delta fields, test-file diffs, tripwire counts),
   with links to evidence and a mandatory **"Not verified"** section. Sections: changes by module ·
   deploy deltas (typed, with status) · decisions workers made (edge cases, ADR links) · risk flags
   · a 10-minute manual test script · not verified. Overflow goes to an appendix nobody must read.
@@ -99,8 +101,8 @@ instead of idling. Never release the cap by raising it — that recreates big-ba
   writes), guided by `code-explainer`. **Flag budget ≤ 20% of the segment's steps** — above that
   the segment is not promotable until the flag rules in the plan are tightened. The budget
   protects the human's attention, which is the resource this whole design spends.
-- Everything else (per-step digests in the progress Log, ADRs, the map) is available, not
-  mandatory.
+- Everything else (step records under `docs/progress/<slug>/steps/`, the log, ADRs, the map) is
+  available, not mandatory.
 
 ## 6. Legibility on demand
 

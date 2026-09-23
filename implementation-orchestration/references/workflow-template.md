@@ -41,12 +41,16 @@ So:
 
 - **Every human-sign-off and every destructive/irreversible step is a WORKFLOW BOUNDARY, not an
   in-run stop.** Split the step list into segments at the gates; each segment is one run; you review
-  the result + the progress doc, then *manually launch* the next segment.
+  the result + the progress main file, then *manually launch* the next segment.
 - **Nothing irreversible runs inside an unattended segment.** Deletes, decommissions, secret
   rotation, a production migration, a deploy, a paid eval — each is its own explicitly-launched,
   single-purpose run (or a manual command), never a step a loop crosses on its own.
 - **All state changes go through subagents**: the worker runs Verify, the reviewer re-runs it, a
-  subagent appends the progress row. The script only sequences.
+  *non-isolated* `integrator` in the driver checkout writes the progress files — as a merge, or in
+  record mode for dispatches, fix cycles and blocks. Every integrator call goes through ONE serialized
+  lane in the script (`let lane = Promise.resolve(); const inLane = f => (lane = lane.then(f, f));`),
+  so two writers never touch the checkout at once. Workers never write them. The script only
+  sequences.
 
 ## Step 1 — Partition the steps into segments at the gates
 
@@ -64,7 +68,7 @@ Segments:└── workflow 1 ────┘   (human go)    (human go)        
 ```
 
 Workflow 1 builds + lands S0–S5 and **ends before** the sign-off. You read its report and the
-progress doc, give the go, run the validation (itself a small workflow or manual), then launch the
+progress main file, give the go, run the validation (itself a small workflow or manual), then launch the
 decommission as its own approved run, and so on.
 
 ## Step 2 — Launch a segment with a brief (Claude writes the script)
@@ -81,13 +85,22 @@ A good segment brief tells the runtime to:
 
 1. Read `<slug>-implementation-steps.md`, `<slug>-plan.md` §4, `<slug>-progress.md`, and the repo's
    rules doc. Use the **session-start ritual** from `harness-loop.md` §1 in every worker/reviewer
-   prompt: `pwd`, bootstrap `<cmd>`, `git log --oneline -15`, read progress, fast verify green.
+   prompt: `pwd`, bootstrap `<cmd>`, `git log --oneline -15`, read the progress main file +
+   `tail -n 30 docs/progress/<slug>/log.md`, fast verify green. **Reconcile first:** before
+   dispatching anything, one non-isolated agent (in the lane) reads the main file and
+   `git log --grep '^S'` and returns `{passed, blocked, mergedWithoutRecord}` as a `schema`; a step
+   in `mergedWithoutRecord` goes straight to the integrator's resume path. The reconcile agent
+   first discards uncommitted edits to the progress files and `DEPLOY_DELTAS.md` (a crash
+   mid-write; real state is always committed). Put the relaunch number from `args` in its prompt so
+   replay can't hand back a cached result from an earlier run — that also reruns every agent after
+   it, which is fine because steps already `passed` are skipped. The script keys eligibility on
+   that result.
 2. Drive the segment's steps as a **DAG** using the dependency graph — **respect the sequence, but
    exploit parallelism**:
    - A step is **eligible** once all its dependency-graph prerequisites are `passed` in the
-     progress file (re-read it; don't trust a script variable across relaunches).
+     progress main file (re-read it; don't trust a script variable across relaunches).
    - Run **eligible steps with disjoint file sets in parallel**, each in its own worktree
-     (`isolation: 'worktree'`) whose first command is `git switch -c <slug>/S<N> <slug>/main`
+     (`isolation: 'worktree'`) whose first command is `git switch -C <slug>/S<N> <slug>/main`
      (worktrees don't branch from the integration branch on their own), up to the runtime's
      concurrency cap — independent tracks should overlap, not wait. This is where a workflow beats
      a serial orchestrator.
@@ -102,7 +115,9 @@ A good segment brief tells the runtime to:
      `contracts-implementer`, else `step-implementer`) under the worker contract
      (`harness-loop.md` §2): implement ONLY this step, restate the project rules it touches, no
      edits to tests/steps doc, no stubs, run any codegen trigger, **run the step's fast Verify and
-     paste the actual output**, commit on a per-step branch, append its Log line, stop.
+     paste the actual output**, commit on a per-step branch, return its report (Verify output,
+     Deploy delta, `Decision:` lines, failed approaches, `Learning:` lines) — never edit the
+     progress files — stop.
    - **Reviewer subagent** — the reviewer contract (§3): **re-run Verify**, read the test diff
      first, review against the checklist. Name the reviewer agents per diff area in the brief
      (the script passes them as `agentType`): always `test-integrity-reviewer` +
@@ -117,24 +132,25 @@ A good segment brief tells the runtime to:
    - **Fix loop** — only MEDIUM/HIGH findings trigger it: a fresh subagent addresses them, re-runs
      Verify, re-reviews. Budget 4 cycles; the script may grant at most 2 more when the finding
      count/severity dropped in the last two cycles (log the extension). LOW-only findings never
-     cost a cycle: a subagent files them with `gh issue create --label "<slug>,low"` (or appends
-     to the progress file's "Deferred issues" when `gh` is unavailable) and the step proceeds to
-     merge. Out of budget with no progress → mark the step `blocked` with the stuck trade-off
+     cost a cycle: the step proceeds to merge and the integrator files them there (`gh issue create
+     --label "<slug>,low"`, or under "Deferred" in the step record when `gh` is unavailable). Out of budget with no progress → mark the step `blocked` with the stuck trade-off
      (remaining findings, what stays broken, who it blocks, fix-vs-move-on recommendation) written
-     into the progress row, and let the *segment finish its other independent steps* before
+     into the step's *Open work* entry in the main file + a log entry (integrator, record mode,
+     through the lane), and let the *segment finish its other independent steps* before
      stopping — don't cancel unrelated work; the human decides on the next launch.
    - On PASS, a *non-isolated* `integrator` agent (the session's checkout, which stays on
      `<slug>/main`) rebases the step branch (conflict → `rebase-resolver`: resolve or redo the step,
      cap 2), regenerates lockfiles/generated files, runs the **full** verify, **squash-merges** as
-     `S<N>: <title>`, appends the Deploy delta to `DEPLOY_DELTAS.md`, and **appends the row (status,
-     SHA, evidence note) + a Log line to `<slug>-progress.md`**. Merges are serialized — one at a
-     time; hotspot steps are dispatched one at a time. A red full suite aborts the merge and marks
-     the step `blocked`.
+     `S<N>: <title>`, appends the Deploy delta to `DEPLOY_DELTAS.md`, and **writes the step record
+     `docs/progress/<slug>/steps/S<N>.md`, sets the main row (passed, SHA, record link), moves the
+     step's Open-work entry and CARRY-FORWARD, and appends a log entry** — in one commit. Merges are serialized — one at a
+     time; hotspot steps are dispatched one at a time. A red full suite aborts the merge and sends the
+     step back to the fix loop as CHANGES_REQUESTED (it counts against the budget).
    - **Window cap:** before dispatching each step, count unapplied deltas and unpromoted steps;
      at ≥ 3 / ≥ 8 stop dispatching, finish in-flight steps, and end the segment with a summary
      that names a delta-free promotion if one exists. The script never tags or deploys.
-3. Stop at the segment's last step and surface a summary: rows passed/blocked, SHAs, deltas
-   pending, deferred gates due, Learnings to record. **Do not cross into the next (gated)
+3. Stop at the segment's last step and surface a summary: rows passed/blocked, SHAs + record
+   links, deltas pending, deferred gates due, Learnings to record. **Do not cross into the next (gated)
    segment.** Promotion (`/promote`: brief → doc-truth → `promote-check` → tag → staging) is a
    separate, human-launched run or skill, never part of an execution segment.
 
@@ -147,15 +163,15 @@ from this brief.
 | Documented behavior | What to do |
 |---|---|
 | **No mid-run user input** | Gates = segment boundaries (Step 1). Never await a human inside a run. |
-| **Script has no FS/shell** | All edits/builds/tests/commits/`git` happen **inside subagents** — the worker runs Verify, the reviewer re-runs it, a subagent writes progress. |
+| **Script has no FS/shell** | All edits/builds/tests/commits/`git` happen **inside subagents** — the worker runs Verify, the reviewer re-runs it, the non-isolated integrator writes the progress files, one call at a time through the lane. |
 | **Subagents use your permission rules; prompts pause the run** | **Pre-add** the commands subagents need (bootstrap, test, build, lint, `git`, any CLI) to `permissions.allow` before a long run; use auto mode where allowed. A `Workflow` / `Workflow(<name>)` allow rule lets `claude -p` / SDK launches start unprompted. |
 | **≤16 concurrent agents (fewer on small CPUs), ≤1,000 per run, ≤4,096 items per call** | **Parallelize independent steps** (disjoint files, no edge) per the graph; serialize dependent or file-sharing steps. Each step spawns a reviewer (+ up to 3 fixers) that count toward the cap — keep effective fan-out well under 16. |
 | **Size guideline** (`/config workflowSizeGuideline`: `small` <5, `medium` <15 (default), `large` <50 agents; advice, not a cap) | Set `large` for a wide segment; a `Large workflow` warning (>25 agents or >1.5M projected tokens) is your cue to check the plan, not a limiter. |
 | **`agent()` → `null` on stop/error** | Treat as a failed step: mark `blocked`, don't merge, don't count as passed. |
-| **Replay semantics** — completed agents return cached results; the first agent whose prompt differs, and every agent after it, reruns; a failed agent and everything after it reruns | Keep the progress file authoritative: a relaunch that reruns a worker must re-read the row and skip a step already `passed` on `<slug>/main`. Pass a run id/timestamp via `args`, never `Date.now()`. |
-| **Resume:** in-session via `/workflows` → `p`; backgrounding the session carries the run; `claude --resume` can replay saved results when you ask to relaunch; a fresh session starts over | `<slug>-progress.md` is the **cross-session** truth (a subagent updates it each step). A relaunched run reconciles against it first. |
+| **Replay semantics** — completed agents return cached results; the first agent whose prompt differs, and every agent after it, reruns; a failed agent and everything after it reruns | Keep the progress main file authoritative: every relaunch starts with the reconcile agent and skips a step already `passed` on `<slug>/main`. Pass a run id/timestamp via `args`, never `Date.now()`. |
+| **Resume:** in-session via `/workflows` → `p`; backgrounding the session carries the run; `claude --resume` can replay saved results when you ask to relaunch; a fresh session starts over | `<slug>-progress.md` (+ step records + log) is the **cross-session** truth (a subagent updates it each step). A relaunched run reconciles against it first. |
 | **Prompt-cache fan-out** — agents with the same model, effort, agent type, tools, output schema, and working directory share the first agent's cached tools-and-system prefix (up to 5 s stagger) | Use one model/effort/`agentType`/`schema` per role so same-role agents share the prefix; expect no sharing across worktree-isolated workers (different working directories). `subagentPromptCacheTtl: 1h` still helps within each agent on a long run. |
-| **Cost scales with subagent count** | Gauge spend on a 2–3-step segment first. `/workflows` shows per-agent tokens; `x` stops without losing completed work. Name a smaller model for the progress-writer and light reviewers in the brief. |
+| **Cost scales with subagent count** | Gauge spend on a 2–3-step segment first. `/workflows` shows per-agent tokens; `x` stops without losing completed work. Name a smaller model for light reviewers in the brief; keep the integrator at the default — it writes the evidence record. |
 
 ## Step 4 — Inputs via `args`
 
@@ -192,4 +208,5 @@ worker→cross-check→synthesize shape before launching your own.
 - [ ] The allow-rules list of bootstrap/build/test/`git` commands the subagents need is listed for
       the user to pre-add.
 - [ ] Budgets stated: cycle cap, size guideline, the "stop the segment when" conditions.
-- [ ] The progress file is named as the cross-session source of truth the workflow updates per step.
+- [ ] The progress files (main, step records, log) are named as the cross-session source of truth,
+      written only by a non-isolated subagent in the driver checkout.

@@ -16,9 +16,9 @@ You decide whether the human **may** promote. You never decide whether they shou
 3. For each item, paste the quiet evidence line:
    1. full verify `<full verify cmd>` at `<sha>`;
    2. env validator against the **staging** manifest (probes, not presence);
-   3. tripwire count ≤ baseline recorded in the progress file;
+   3. tripwire count ≤ baseline recorded in the progress main file's header;
    4. `git diff --name-status <last tag>..<sha> -- <test paths>` shows only ADDED test files (no M/D);
-   5. every migration in the window has a `down` and the progress rows cite it ran on scratch;
+   5. every migration in the window has a `down` and the step records cite it ran on scratch;
    6. every `DEPLOY_DELTAS.md` row in the window is `applied-staging(<run id>)`;
    7. every previously deployed tag (`git tag -l 'release/<slug>-*'`) is an ancestor: `git merge-base --is-ancestor <tag> <sha>`;
    8. doc-truth check for this window passed (the driver hands you its result; missing = FAIL);

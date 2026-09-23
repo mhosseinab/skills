@@ -121,23 +121,29 @@ ultracode: Execute segment <N> (steps <range>) of <slug>-implementation-steps.md
 following the loop contract in <path>/harness-loop.md. Walk the steps as a DAG: stream them through
 a pipeline (worker → review → fix), running independent disjoint-file steps in PARALLEL (each in its
 own worktree branched from <slug>/main) and serializing dependent or same-file steps. Per step: a
-worker agent runs the session-start ritual (pwd, bootstrap <cmd>, git log, read <slug>-progress.md,
-fast verify green), implements ONLY that step, never edits existing tests or the steps doc, leaves
-no stubs, runs the step's Verify (paste quiet real output), commits on a per-step branch, appends
-its Log line. Review — route to the repo's reviewer agent by diff area (agentType: <schema-reviewer /
+worker agent runs the session-start ritual (pwd, bootstrap <cmd>, git log, read <slug>-progress.md
+and tail -n 30 docs/progress/<slug>/log.md, fast verify green), implements ONLY that step, never edits
+existing tests, the steps doc or the progress files, leaves no stubs, runs the step's Verify (paste
+quiet real output), commits on a per-step branch, returns its report. Review — route to the repo's reviewer agent by diff area (agentType: <schema-reviewer /
 security-reviewer / …>) or inline the reviewer contract from harness-loop.md §3 when none exists:
 the reviewer RE-RUNS Verify, reads the test diff first, exercises user-visible
 behavior end to end, and returns {verdict, issues[]} as structured output; for ORDINARY steps one
 reviewer; for HIGH-STAKES steps (destructive-adjacent, security/identity, schema/persistence) THREE
 independent reviewers with consensus — a single MEDIUM/HIGH objection is CHANGES_REQUESTED.
-Findings carry a severity; LOW-only findings mean PASS_WITH_ISSUES: file each with `gh issue create
---label "<slug>,low"` (or append to the progress file's Deferred issues) and merge — no fix cycle.
+Findings carry a severity; LOW-only findings mean PASS_WITH_ISSUES: merge, and the integrator files
+each with `gh issue create --label "<slug>,low"` (or lists it under Deferred in the step record) — no
+fix cycle.
 On CHANGES_REQUESTED a fresh fix agent addresses the MEDIUM/HIGH findings and re-verifies (budget
 4 cycles, at most 2 more if the last two cycles reduced findings; else mark blocked with the
-fix-vs-move-on trade-off written into the row and finish the other independent steps). On PASS, merge into <slug>/main, run the
-FULL verify there (red → revert + blocked), and append SHA + evidence note to <slug>-progress.md.
-Treat a null agent result as a failed step. Stop at the segment's last step with a summary (rows,
-SHAs, deferred gates due, learnings); do NOT cross a human/destructive gate.
+fix-vs-move-on trade-off written into the main file's Open work by the integrator in record mode, and finish the other independent steps). On PASS, the integrator agent — non-isolated, every call
+through one serialized lane in the script — rebases, runs the FULL verify (red → no merge, back to the
+fix loop), squash-merges into <slug>/main, files LOW issues, and writes
+docs/progress/<slug>/steps/S<N>.md (reviewer evidence, cycles, findings, decisions, CARRY-FORWARD),
+set the main row (passed, SHA, record link), and append a log entry.
+Before dispatching anything, a reconcile agent reads the main progress file and `git log --grep
+'^S'` and returns the passed / blocked / merged-without-record steps; key eligibility on that. Treat
+a null agent result as a failed step. Stop at the segment's last step with a summary (rows,
+SHAs, record links, deferred gates due, learnings); do NOT cross a human/destructive gate.
 ```
 
 Shape: `pipeline()` worker→review→fix; `parallel()` fan-out for independent steps and for the 3-vote
@@ -152,7 +158,7 @@ inputs and stops; the tag and the prod deploy are the human's.*
 ```
 ultracode: Prepare promotion of <slug>/main at <sha> (window: steps <range> since tag <last tag>).
 In parallel: (a) agentType promotion-brief-writer — from artifacts only (squash commits in the
-window, progress rows, Deploy delta fields, test-file diffs, tripwire counts) write a ONE-PAGE
+window, their step records, Deploy delta fields, test-file diffs, tripwire counts) write a ONE-PAGE
 brief to docs/briefs/release-<slug>-<n>.md with sections: changes by module, deploy deltas (typed,
 status), decisions workers made (ADR links), risk flags, 10-minute manual test script, NOT
 VERIFIED; flag steps touching schema/auth/trust boundary/money/deletes/third-party writes and

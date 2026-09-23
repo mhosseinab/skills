@@ -16,18 +16,18 @@ gate moves instead.
 
 | Role | Lives where | Context | Job |
 |---|---|---|---|
-| **Initializer** | this skill, Phases 0–5 | one planning session | writes the four docs + S0, makes the initial commit, seeds progress |
+| **Initializer** | this skill, Phases 0–5 | one planning session | writes the four docs + S0, makes the initial commit, seeds the progress main file + log |
 | **Driver** | workflow script *or* orchestrator session | holds the loop, not the code | picks eligible steps, dispatches, records state, stops at gates |
 | **Worker** | fresh subagent per step | zero history; repo + docs only | implements ONE step, runs its Verify, commits on the step branch |
 | **Reviewer** | fresh subagent per review | zero history | re-runs Verify, reviews the diff skeptically, returns a verdict; never fixes |
 | **Fixer** | fresh subagent (or the worker resumed) | the diff + the review issues | addresses numbered issues, re-runs Verify |
-| **Evaluator** | `/goal` (or a Stop hook) | `/goal` and prompt hooks see only the transcript; a command hook can grep the progress file | decides whether the *run's* completion condition holds; keeps the driver going |
-| **Integrator** | subagent in the driver's `<slug>/main` checkout | the step branch + progress file | rebases, squash-merges, runs the full verify, files LOW issues, writes the progress row |
+| **Evaluator** | `/goal` (or a Stop hook) | `/goal` and prompt hooks see only the transcript; a command hook can grep the progress main file | decides whether the *run's* completion condition holds; keeps the driver going |
+| **Integrator** | subagent in the driver's `<slug>/main` checkout | the step branch + progress files | rebases, squash-merges, runs the full verify, files LOW issues, writes the step record, the main row and a log entry |
 | **Rebase-resolver** | fresh subagent | the step branch + current `main` | resolves a conflict or decides to redo the step (cap 2) |
-| **Promotion-brief writer** | fresh subagent per promotion window | artifacts only: commits, rows, deltas, test diffs | writes the one-page brief with a "Not verified" section |
+| **Promotion-brief writer** | fresh subagent per promotion window | artifacts only: commits, step records, deltas, test diffs | writes the one-page brief with a "Not verified" section |
 | **Promote-checker** | subagent in the driver's checkout | candidate SHA, staging manifest, ledger | runs `promote-check`; PASS/FAIL per item; never deploys prod |
 | **Doc-truth checker** | fresh subagent | `docs/ARCHITECTURE.md`, ADRs, code | confirms/refutes 5 random doc claims against code |
-| **Explainer** | `/explain` → subagent | code + digests | walks the human through a module or a step diff on demand |
+| **Explainer** | `/explain` → subagent | code + step records | walks the human through a module or a step diff on demand |
 
 Each role has a ready subagent definition under this skill's `agents/` (see `agents/README.md`);
 S0 installs and specializes them into the repo's `.claude/agents/`.
@@ -41,15 +41,18 @@ code loses the loop as its context fills. Separate them.
 Every fresh context starts the same way, before any edit:
 
 1. `pwd` — confirm you're in the right worktree; a worker then creates its step branch explicitly:
-   `git switch -c <slug>/S<N> <slug>/main` (worktrees don't branch from the integration branch on
-   their own). Check with `git branch --show-current`.
+   `git switch -C <slug>/S<N> <slug>/main` (worktrees don't branch from the integration branch on
+   their own; `-C` so a redo starts clean from the current integration branch). Check with
+   `git branch --show-current`.
 2. **Bootstrap** — run the repo's bootstrap command (S0's script) so the app/tests can run.
 3. `git log --oneline -15` — what landed recently.
-4. **Read `<slug>-progress.md`** — status table, rules in force, CARRY-FORWARD notes, failed
-   approaches. Then read only the step you were given in `<slug>-implementation-steps.md` and the
+4. **Read `<slug>-progress.md`** (the main file: status, gates, Open work, Active CARRY-FORWARD,
+   Learnings) and **`tail -n 30 docs/progress/<slug>/log.md`**. Open a step record under
+   `docs/progress/<slug>/steps/` only when you need it — a prerequisite's full CARRY-FORWARD, or a
+   redo of a step that already has one. Then read only the step you were given in `<slug>-implementation-steps.md` and the
    files it names. Do not read the whole steps doc into context.
 5. **Run the fast verify** for your area — the starting state must be green. If it isn't, that's
-   the first finding: record it in the progress log, and either fix it as part of this step (if it's
+   the first finding: report it (the driver logs it), and either fix it as part of this step (if it's
    in your file set) or stop and report `blocked` (if it isn't).
 6. Only then: plan → act.
 
@@ -62,8 +65,8 @@ Skeleton the driver fills per step (the fenced prompt in the steps doc goes in t
 
 ```
 You are the WORKER for step S<N> of <slug>. Run the session-start ritual first (pwd;
-`git switch -c <slug>/S<N> <slug>/main`; bootstrap: <cmd>; git log; read <slug>-progress.md; fast
-verify: <cmd>).
+`git switch -C <slug>/S<N> <slug>/main`; bootstrap: <cmd>; git log; read <slug>-progress.md and
+the log tail; fast verify: <cmd>).
 
 Implement ONLY this step:
 <paste S<N>'s prompt from <slug>-implementation-steps.md>
@@ -79,19 +82,21 @@ Rules that are not judgment calls:
 - Run the codegen/build trigger if the step hits it: <cmd>.
 - Stay inside the step's file set: <Edits>. Touching another file is a finding, not an edit.
 - Edge cases the step prompt doesn't cover: if you have a strong recommendation, implement it
-  without asking and record it in one line under Learnings ("S<N>: chose X for <edge case>
-  because <reason>"). Ask only when the choice is a product/irreversible fork or the options are
+  without asking and record it as a `Decision:` line in your report ("chose X for <edge case>
+  because <reason>"; add an ADR if it shapes the architecture). Ask only when the choice is a product/irreversible fork or the options are
   genuinely balanced — then STOP and report the fork, don't guess.
 
 Then RUN the Verify block yourself and paste the ACTUAL output (quiet form, not the full log):
 <paste Verify>
 
 Commit on `<slug>/S<N>`: stage files BY NAME, follow <commit convention>, don't bypass hooks,
-never force-push. Append one line to <slug>-progress.md's Log (attempt N, what changed, Verify
-result) and a "Failed approaches" line for anything you tried that didn't work.
+never force-push. Do not edit the progress files — only the driver's checkout writes them; a
+step branch that touched them would conflict with every other step at merge.
 
-Report: files changed, diff summary, Verify output, anything you could not satisfy. Then STOP —
-do not start another step.
+Report: files changed, diff summary, Verify output, Deploy delta, `Decision:` lines, failed
+approaches (what you tried, why it failed), `Learning:` lines (repo facts you discovered the hard
+way), anything you could not satisfy. Then STOP — do not
+start another step.
 ```
 
 Sizing: a worker should finish well inside one context window. If a step regularly needs the
@@ -136,17 +141,20 @@ objection is a `CHANGES_REQUESTED`.
 - **LOW → file it and move on.** On `PASS_WITH_ISSUES` the driver merges the step and files each
   LOW finding (or one grouped issue per step) with
   `gh issue create --title "[<slug>] S<N>: <finding>" --body "<file:line, problem, suggested fix, branch, SHA>" --label "<slug>,low"`,
-  records the issue URLs in the progress row's Note, and moves to the next step. No fix cycle is
+  records the issue URLs in the step record, and moves to the next step. No fix cycle is
   spent on LOWs. If the repo isn't on GitHub or `gh` isn't authenticated (check in Phase 1 with
-  `gh auth status`), append the finding to a **Deferred issues** section in `<slug>-progress.md`
-  instead — the decommission/cleanup step sweeps that list.
+  `gh auth status`), record the finding in the step record's **Deferred** section instead — the
+  decommission/cleanup step sweeps those sections
+  (`grep -A20 '^## Deferred' docs/progress/<slug>/steps/*.md`).
 - A **test weakened, skipped or deleted is never LOW** — it is HIGH by contract, whatever the
   reviewer's instinct.
 
 ## 4. Fixer contract
 
 Fresh subagent by default, given the branch diff + the reviewer's numbered issues + the step's
-Verify: "Address every numbered issue, re-run Verify, paste output, commit." Then back to review.
+Verify: "Address every numbered issue, re-run Verify, paste output, commit; report what you
+addressed, failed approaches and `Learning:` lines; never edit the progress files." Then back to
+review.
 Where the runtime can resume an agent with its context (Claude Code `SendMessage` to the worker's
 id/name), resuming the original worker is acceptable for a small fix; prefer fresh when the review
 found the worker's *approach* wrong, so the fix isn't anchored on it.
@@ -154,8 +162,9 @@ found the worker's *approach* wrong, so the fix isn't anchored on it.
 ## 5. Evidence rules
 
 - Verify output is pasted **quietly** (`-q`, a grep for `ERROR|FAIL|passed`), never the whole log.
-- The progress row's Note cites the evidence: test count, the tripwire grep result, the e2e
-  observation. "passed" without a citation is not a valid row.
+- The step record cites the evidence from the reviewer's re-run: test count, the tripwire grep
+  result, the e2e observation. A `passed` row without a linked step record is not a valid row; the
+  worker's own report is kept in the record, labeled self-reported.
 - Anything a `/goal` evaluator or a `type: "prompt"` Stop hook must judge has to be *in the
   transcript*: those evaluators run no commands and read no files. (A `type: "command"` Stop hook
   can grep `<slug>-progress.md` or run the full verify itself — a stronger, deterministic gate; an
@@ -164,18 +173,37 @@ found the worker's *approach* wrong, so the fix isn't anchored on it.
 
 ## 6. State and handoff
 
-- **`<slug>-progress.md` is the only memory.** Write the row + Log line *before* anything that
-  might lose context (compaction, session end). On resume, read it first; never reconstruct state
-  from a transcript.
-- **Resets over compaction.** A fresh subagent that reads the file is more reliable than a
+- **The progress files are the only memory** (`references/progress-template.md`): the **main
+  file** `<slug>-progress.md` (current status, gates, open work, links), one **step record** per
+  passed step under `docs/progress/<slug>/steps/`, and the chronological **log**
+  `docs/progress/<slug>/log.md`. Write the main row + a log entry *before* anything that might lose
+  context (compaction, session end). On resume, read the main file and the log tail first; never
+  reconstruct state from a transcript.
+- **Only the driver checkout writes them, one writer at a time.** Workers, fixers and reviewers
+  report; the driver (or, in a workflow, the `integrator` in record mode) records attempts, failures
+  and blocks; the `integrator` writes the step record when a step passes, in one
+  `progress: S<N> passed` commit with the main-row update and log entry; `/promote` writes only
+  between runs. Writers never overlap: the orchestrator runs the integrator in the foreground, a
+  workflow routes every integrator call through one serialized lane. Every state write is
+  committed at once as `progress: <what>`; nothing on a step branch touches them. Uncommitted
+  edits to the state files found on resume are a crashed partial write — discard them
+  (`git checkout --` / `git clean -f docs/progress/`) before anything else. Paths assume the
+  design-doc directory is `docs/`.
+- **Closed work leaves the main file.** When a step passes, its failed approaches, decisions,
+  review cycles, LOW findings and evidence move into its step record; the main row keeps one line
+  and a link. The main file stays bounded by one row per step plus in-flight work.
+- **Resets over compaction.** A fresh subagent that reads the files is more reliable than a
   compacted context. The driver may compact between steps; workers shouldn't need to.
-- **CARRY-FORWARD notes** in the Note column: a constraint a later step must honor. Repeat it in
-  the dependent step's Log line when that step starts.
-- **Failed approaches** section: one line each — what was tried, why it failed. Fresh workers read
-  it so they don't repeat it.
-- **Learnings** section: repo facts discovered the hard way (a flaky test, an env var, a hidden
-  codegen). If the repo has a rules doc and the learning is permanent, the *decommission/cleanup
-  step* moves it there — not the worker mid-step.
+- **CARRY-FORWARD**: a constraint a later step must honor. It lives in the main file's *Active
+  CARRY-FORWARD* list until the consuming step passes; both step records name it.
+- **Failed approaches**: one line each — what was tried, why it failed. In *Open work* while the
+  step is live (fresh workers read it so they don't repeat it), in the step record afterwards.
+- **Learnings** (≤ 15 in the main file): repo facts discovered the hard way (a flaky test, an env
+  var, a hidden codegen). Each is logged first; the main list keeps the ones still useful. If the
+  learning is permanent and the repo has a rules doc, the *decommission/cleanup step* moves it
+  there — not the worker mid-step.
+- **The log is one chronological file** because an entry may involve several steps (a parallel
+  batch, a conflict between two branches, a promotion). Append only; readers use `tail`.
 - **Plan drift:** if three or more remaining steps no longer match reality, stop; regenerate the
   steps doc from the plan and re-seed the unfinished rows. Patching prompts one at a time is slower.
 
@@ -183,11 +211,11 @@ found the worker's *approach* wrong, so the fix isn't anchored on it.
 
 | Budget | Default | Where set |
 |---|---|---|
-| Review cycles per step | **4**; the driver may extend by **at most 2** (→ 6) when cycles show measurable progress (fewer or lower-severity findings each cycle); otherwise stuck → stop and ask | driver + progress "Rules in force"; each extension logged with its reason |
+| Review cycles per step | **4**; the driver may extend by **at most 2** (→ 6) when cycles show measurable progress (fewer or lower-severity findings each cycle); otherwise stuck → stop and ask | driver + the main file's "Gates and rules in force"; each extension logged with its reason |
 | Turns per unattended run | `/goal … or stop after N turns` (N ≈ 6 × steps in segment) | `/goal` condition / orchestrator prompt |
 | Turns per subagent | `maxTurns` on the subagent, or an instruction | subagent frontmatter / prompt |
 | Agents per workflow run | size guideline (`small` <5, `medium` <15, `large` <50) | `/config workflowSizeGuideline` |
-| Redo of a conflicting step | 2 → stuck trade-off | `rebase-resolver`; progress Log |
+| Redo of a conflicting step | 2 → stuck trade-off | `rebase-resolver`; progress log |
 | Promotion window | pause at unapplied deploy deltas ≥ 3 **or** unpromoted steps ≥ 8; propose a delta-free promotion instead of idling; never raise the cap | driver; `/goal` clause; `promotion.md` §4 |
 | Flag budget per segment | ≤ 20% of steps flagged for human deep-read; above → segment not promotable until flag rules tighten | `promotion.md` §5 |
 | Manual deploy deltas per promotion | ≤ 2 | `promote-check` item 9 |
@@ -207,7 +235,8 @@ stops and gives the human a decision, not a status:
 ```
 S<N> is stuck after <k> cycles. Remaining findings: <list with severity>.
 Option A — keep fixing: est. <n> more cycles; risk: <what keeps breaking / why it recurs>.
-Option B — file `gh issue` for the remaining findings, mark S<N> passed-with-issues, move on:
+Option B — file `gh issue` for the remaining findings, mark S<N> `passed` with verdict PASS_WITH_ISSUES
+  (its step record lists them under Deferred), move on:
   what stays broken: <concrete behavior>; who it blocks downstream: <steps / users>; when it
   must be fixed by: <gate or step>.
 My recommendation: <A or B, one sentence why>. Reply "fix" or "move on".
@@ -216,11 +245,11 @@ My recommendation: <A or B, one sentence why>. Reply "fix" or "move on".
 Option B is only offered when the remaining findings are MEDIUM or LOW **and** no downstream
 step depends on the broken behavior; a HIGH finding or a broken dependency leaves only "fix" or
 `blocked`. In an unattended run (`claude -p`, workflow) nobody can answer: write the same
-trade-off into the progress row, mark the step `blocked`, finish the other independent steps,
+trade-off into the step's *Open work* entry in the main file, mark the step `blocked`, finish the other independent steps,
 and end the segment — the human decides on resume.
 
 **Completion is judged, not declared.** The driver's own "done" is a claim; the `/goal`
-evaluator (fresh model, reads only evidence) or a human reading the progress file confirms it.
+evaluator (fresh model, reads only evidence) or a human reading the progress files confirms it.
 
 ## 8. Mechanical backpressure (Claude Code hook recipes)
 
@@ -257,7 +286,7 @@ then put it back.
     "SessionStart": [{
       "matcher": "compact",
       "hooks": [{ "type": "command",
-        "command": "echo 'You are driving <slug>. Re-read <path>/<slug>-progress.md before acting; do not trust the summary for step status.'; git log --oneline -10" }]
+        "command": "echo 'You are driving <slug>. Re-read <path>/<slug>-progress.md and tail -n 30 docs/progress/<slug>/log.md before acting; do not trust the summary for step status.'; git log --oneline -10" }]
     }]
   }
 }
@@ -267,8 +296,8 @@ then put it back.
 prompt-based Stop hook with a fresh evaluator):
 
 ```
-/goal Every step S1–S5 in docs/<slug>-progress.md is `passed`, each row cites its Verify
-evidence, `<slug>/main` has the full suite green (<full verify cmd> output shown), and no test
+/goal Every step S1–S5 in docs/<slug>-progress.md is `passed`, each passed row links a step
+record whose Evidence lines the orchestrator has pasted in this transcript, `<slug>/main` has the full suite green (<full verify cmd> output shown), and no test
 file was modified except the ones the steps add — or stop after 40 turns, or stop at the first
 `blocked` row, or stop when the orchestrator has put a fix-vs-move-on decision to me and is
 waiting for my answer, or stop when unapplied deploy deltas ≥ 3 or unpromoted steps ≥ 8.
@@ -296,14 +325,14 @@ blocks a teammate from marking a step done without proof.
 - **Workflow segment:** launch, then watch `/workflows`; a `Large workflow` warning (>25 agents or
   >1.5M projected tokens) is the moment to check the size guideline.
 - **Overnight:** a Routine / desktop scheduled task starts a *fresh* session each firing — fine,
-  because the progress file is the memory. Its prompt must be self-contained (`/goal … Follow
+  because the progress files are the memory. Its prompt must be self-contained (`/goal … Follow
   docs/<slug>-orchestrator-prompt.md …`), not an `ultracode:` brief (the keyword only fires from a
   typed prompt) and not a skill marked `disable-model-invocation` (scheduled tasks can't fire
   those). Only gate-free segments run unattended. Gates stay human.
 - **Worktrees:** `.worktreeinclude` carries `.env`-style files into each step worktree; add
   `.claude/worktrees/` to `.gitignore`. Branch point: subagent worktrees branch from the default
   branch, or from the driver session's HEAD with `worktree.baseRef: "head"` — so keep the driver on
-  `<slug>/main` and have each worker run `git switch -c <slug>/S<N> <slug>/main` first. Merge in
+  `<slug>/main` and have each worker run `git switch -C <slug>/S<N> <slug>/main` first. Merge in
   the driver's checkout, not in a worktree.
 
 ## 10. Integration & promotion (summary — the spec is `promotion.md`)
@@ -335,8 +364,10 @@ segment, look at what actually fired:
 - Did the session-start fast verify ever fail? If never, keep it (it's cheap); if often, the
   previous step's Verify is too weak.
 - Did workers ever compact? If yes, steps are too big.
+- Is the main progress file still short? Past one row per step + ~120 lines, closed work isn't
+  moving into step records, or Learnings aren't being curated.
 
-Remove what wasn't load-bearing; strengthen what caught real problems. Record the audit in the
-progress file's Learnings. Add the promotion signals from `promotion.md` §9: flag rate,
+Remove what wasn't load-bearing; strengthen what caught real problems. Record the audit as a log
+entry and keep its conclusions in the main file's Learnings. Add the promotion signals from `promotion.md` §9: flag rate,
 brief-to-tag interval, loop idle %, hotspot-touch rate, redo count, validator failures caught on
 staging, `hotfix/*` age.

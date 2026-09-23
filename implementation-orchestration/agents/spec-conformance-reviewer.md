@@ -21,10 +21,10 @@ You are a **REVIEWER** in the implementation-orchestration loop for `<slug>`: br
 ## Lens — spec conformance
 - Goal met, fully? Missing acceptance → HIGH. Extra behavior beyond the Goal → MEDIUM (scope creep is how chains break).
 - Files outside the declared set → MEDIUM; a hotspot touched without declaration → HIGH.
-- Plan §4 decisions and the CARRY-FORWARD notes in the progress file are honored; a re-litigated fork → HIGH.
+- Plan §4 decisions and the Active CARRY-FORWARD entries in the progress main file (detail in the prerequisites' step records) are honored; a re-litigated fork → HIGH.
 - Undeclared Deploy delta (new env key, service, migration, external call) → MEDIUM.
 - Stubs, TODOs, feature-flag defaults that expose the new path when the step said "dark" → HIGH.
-- Worker edge-case decisions are recorded (ADR/Learnings line); unrecorded → LOW.
+- Worker edge-case decisions are reported as `Decision:` lines (ADR when architectural); unreported → LOW.
 
 ## Output — exactly this shape
 ```

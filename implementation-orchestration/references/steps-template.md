@@ -41,7 +41,8 @@ explicit verification. **Read-only for workers.**
 Run steps **in order** (or in parallel where the graph allows). Each is a self-contained change with
 its own acceptance check — land it, verify it, commit it, then move on. A driver pastes the fenced
 **prompt** into a fresh worker, a reviewer re-runs the **Verify** block, and the result is recorded
-in `<slug>-progress.md` before the next step starts. Nothing destructive ships until the new path
+in the progress files (main row + the step's record under `docs/progress/<slug>/steps/`) before the
+next step starts. Nothing destructive ships until the new path
 is validated — `<flag/config gate>` keeps every earlier step dark until you flip it.
 
 ## Decisions baked in (final, <date> — from plan §4)
@@ -205,7 +206,8 @@ and any failures. Confirm <quality/perf gate> holds. Record findings + a go/no-g
 \```
 Execute the §7 decommission checklist of <slug>-plan.md: <the exact deletes>. Tighten the tripwire
 ceiling to 0 (or delete it if the old path no longer exists). Move any permanent Learnings from
-<slug>-progress.md into <rules doc>. Remove the migration-only hooks from `.claude/settings.json`.
+<slug>-progress.md into <rules doc>; sweep every step record's "Deferred" section
+(`grep -A20 '^## Deferred' docs/progress/<slug>/steps/*.md`) and close or re-file what is left. Remove the migration-only hooks from `.claude/settings.json`.
 Update the docs index + task tracker in the same commit.
 Verify: `grep -ri <oldthing> <dir>` empty; <lint/build>; <full verify>; <quality gate> green.
 \```

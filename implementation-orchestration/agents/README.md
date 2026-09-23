@@ -23,7 +23,7 @@ reviewers run on every step regardless of area.
 | `contracts-implementer` | worker | OpenAPI/proto/GraphQL, shared types, generated clients, fixtures | worktree |
 | `fixer` | loop | CHANGES_REQUESTED with MEDIUM/HIGH findings | worktree |
 | `rebase-resolver` | loop | rebase conflict; decides resolve vs redo (cap 2) | worktree |
-| `integrator` | loop | step PASSED → squash-merge, full verify, ledger, gh issues, progress row | driver checkout |
+| `integrator` | loop | step PASSED → squash-merge, full verify, ledger, gh issues, step record + main row + log | driver checkout |
 | `test-integrity-reviewer` | reviewer, **always-on** | every step | memory: project |
 | `spec-conformance-reviewer` | reviewer, **always-on** | every step | memory: project |
 | `security-reviewer` | reviewer | auth, crypto, secrets, IO boundary, third-party writes | memory: project, model opus |
@@ -61,7 +61,11 @@ Keep every always-on reviewer and every loop/promotion agent.
 
 - Integration branch `<slug>/main`; step branches `<slug>/S<N>`; squash commits `S<N>: <title>`;
   promotion tags `release/<slug>-<n>`.
-- `docs/<slug>-implementation-steps.md` (read-only for workers), `docs/<slug>-progress.md`,
+- `docs/<slug>-implementation-steps.md` (read-only for workers); progress state in `docs/<slug>-progress.md`
+  (main), `docs/progress/<slug>/steps/S<N>.md` (one record per passed step) and
+  `docs/progress/<slug>/log.md` — written only in the driver checkout (driver, `integrator`, and `/promote` between runs), one writer
+  at a time, never by
+  workers, fixers or reviewers;
   `DEPLOY_DELTAS.md`, `docs/ARCHITECTURE.md`, `docs/decisions/`, `docs/briefs/`.
 - Reviewer output shape is identical across reviewers (`VERDICT` + severity-tagged findings +
   `Verify re-run` + `E2E observed` + `Not verified`) so a driver or workflow can parse it; ask for it
@@ -71,7 +75,7 @@ Keep every always-on reviewer and every loop/promotion agent.
 - Frontmatter fields used: `name`, `description`, `tools`, `model`, `isolation: worktree`,
   `memory: project`, `maxTurns`. Reviewer `model: opus` is set only where a cheap reviewer is
   dangerous (security, migrations); change to taste. Subagent worktrees branch from the default
-  branch, so every worker's first git command is `git switch -c <slug>/S<N> <slug>/main`.
+  branch, so every worker's first git command is `git switch -C <slug>/S<N> <slug>/main`.
 
 ## Adding an area
 

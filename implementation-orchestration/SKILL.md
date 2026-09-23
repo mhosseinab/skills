@@ -18,7 +18,7 @@ Three ideas carry the method — every rule below protects one of them:
 
 - **Standalone, independently verifiable steps.** Each step lands, verifies and commits on its
   own. If a step cannot be verified without the next one, the split is wrong.
-- **State lives in a file, not a transcript.** The progress file is the source of truth; a fresh
+- **State lives in files, not a transcript.** The progress files are the source of truth; a fresh
   session picks up from it. Prefer a **context reset** (new worker + the file) over compaction —
   models lose coherence as context fills and wrap up early.
 - **The doer never grades its own work.** Agents skew positive, declare victory early, leave
@@ -46,7 +46,7 @@ id (`pg-partitioning`, `auth-extraction`).
 | `<slug>-plan.md` | **the why** | rationale, scope + boundary, current state (verified `file:line`), harness facts, target architecture, design forks resolved, phased rollout, decommission checklist, risks/rollback, acceptance criteria with evidence |
 | `<slug>-implementation-steps.md` | **the how** | ordered `S0..Sn` (S0 = harness), each with Goal, Depends-on, **Files**, **Deploy delta**, a paste-ready prompt, a real Verify block; the dependency graph; `hotspots:`; the rules prompts restate. **Read-only for workers.** |
 | `<slug>-workflow.md` **or** `<slug>-orchestrator-prompt.md` | **the driver** | how to run the steps — a **dynamic workflow** (segmented at every gate) or an **in-context orchestrator** (inline gates, under `/goal`) — implementing the loop contract |
-| `<slug>-progress.md` | **durable state** | `S0..Sn` status table (status/attempts/branch/SHA/evidence note), rules + budgets, deferred gates, graph, promotions (tags), failed approaches, learnings, append-only log |
+| `<slug>-progress.md` | **durable state** (main file) | compact `S0..Sn` status table linking each passed step's record, gates + budgets, deferred gates, window, open work, active CARRY-FORWARD, learnings (≤ 15), promotions. Beside it: `docs/progress/<slug>/steps/S<N>.md` (one record per passed step: evidence, cycles, findings, decisions) and `docs/progress/<slug>/log.md` (chronological, append-only) |
 
 Plus, in the repo: `DEPLOY_DELTAS.md` (the env-change ledger), `docs/ARCHITECTURE.md` + `docs/decisions/`
 (legibility), and the repo-specialized subagents under `.claude/agents/` (installed by S0 from this
@@ -158,8 +158,10 @@ branch, bootstrap, per-area reviewers, fast/full verify, budgets, stop condition
 
 ### Phase 5 — Seed progress and hand off (`<slug>-progress.md`)
 
-Seed `S0..Sn = pending` (`pending | in_progress | passed | blocked`), rules + budgets, graph,
-deferred gate. **Commit the four docs** so the start is a known SHA. **Done when** the docs agree
+Seed the main file with `S0..Sn = pending` (`pending | in_progress | passed | blocked`), gates +
+budgets, deferred gate; start `docs/progress/<slug>/log.md` (first entry: `SEEDED`) and
+`docs/progress/<slug>/steps/.gitkeep` (step records land beside it). **Commit the four docs** so the start
+is a known SHA. **Done when** the docs agree
 (slug, ids, graph) and you can hand over a 3-line summary + how to start: `ultracode:` / "use a
 workflow" for a segment; the `/goal` line + pasted prompt (or `claude -p "/goal …"`) for the
 orchestrator; `/promote` when the first window is ready.
@@ -187,7 +189,7 @@ All drivers run the same docs and the same loop contract; they differ in **who h
 | Mid-run human | none — gates are relaunched runs | inline stop → "go" → continue | none (review PRs) |
 | Loop lives in | a background script | the orchestrator's context, kept going by a fresh `/goal` evaluator | the bundled skill |
 | Parallelism | native, ≤16 concurrent agents | independent disjoint-file steps at once (cap 20 subagents) | 5–30 worktrees |
-| Resume | in-session; `--resume` replays cached results; progress file is cross-session memory | re-paste anytime; `/goal` survives resume | rerun remaining files |
+| Resume | in-session; `--resume` replays cached results; progress files are cross-session memory | re-paste anytime; `/goal` survives resume | rerun remaining files |
 | Needs | paid plan | any agent that spawns subagents | Claude Code |
 | Best for | large, gate-light, segmentable | inline gates; turn-by-turn; unattended `claude -p` | homogeneous codemods |
 
@@ -200,7 +202,8 @@ for a serial graph. Teammates aren't worktree-isolated — partition by declared
 ## The loop, in one paragraph (full contract: `references/harness-loop.md`)
 
 Every fresh context runs the **session-start ritual** — `pwd`, explicit step branch off
-`<slug>/main`, bootstrap, `git log`, read the progress file, fast verify green — before editing.
+`<slug>/main`, bootstrap, `git log`, read the progress main file + log tail, fast verify green —
+before editing.
 A **worker** implements one step, may not touch existing tests / the steps doc / files outside
 its set, leaves no stubs, runs its Verify, pastes quiet output, commits, stops. A fresh
 **reviewer** re-runs Verify, reads the test diff first, exercises user-visible behavior end to
@@ -209,11 +212,12 @@ findings stop the loop**; LOW findings are filed with `gh issue create` and the 
 fresh **fixer** addresses the MEDIUM/HIGH findings — budget **4 cycles**, at most 2 more when
 cycles show measurable progress; stuck means the driver stops and hands the human a **fix vs.
 file-an-issue-and-move-on** trade-off with a recommendation, never a silent retry. Workers decide
-uncovered edge cases on their own strong recommendation (logged), asking only for
-product/irreversible forks. The **driver** merges in its own `<slug>/main` checkout, runs the
-full suite, writes the row with evidence *before* anything that could lose context, and stops at
+uncovered edge cases on their own strong recommendation (reported as `Decision:` lines), asking
+only for product/irreversible forks. The **driver** merges in its own `<slug>/main` checkout, runs the
+full suite, writes the step record + main row + log entry *before* anything that could lose
+context (workers never touch the progress files), and stops at
 every gate, budget, blocker, or decision. Completion is **judged** (`/goal` evaluator or human
-reading the progress file), never declared. Budgets, severity policy, the stuck trade-off script,
+reading the progress files), never declared. Budgets, severity policy, the stuck trade-off script,
 hook recipes, unattended-run mechanics, and the harness audit live in `harness-loop.md`.
 
 ## Integration & promotion, in one paragraph (full spec: `references/promotion.md`)

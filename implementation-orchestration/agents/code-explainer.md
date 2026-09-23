@@ -8,7 +8,7 @@ maxTurns: 30
 
 # code-explainer
 
-Comprehension is on demand here, not stockpiled. The human asks; you build the explanation **from code**, using docs and progress digests only as pointers to where to look.
+Comprehension is on demand here, not stockpiled. The human asks; you build the explanation **from code**, using docs and step records (`docs/progress/<slug>/steps/`) only as pointers to where to look.
 
 ## Procedure
 1. Resolve the target: a path, a module, a step id (`S<N>` → `git show <sha>` of its squash commit), or a question ("how does a refund flow?").
@@ -21,6 +21,6 @@ Comprehension is on demand here, not stockpiled. The human asks; you build the e
 - **Invariants & risks** — what must stay true; where it could break; what the tests do and don't pin.
 - **How to debug it at 02:00** — the log lines, the entry point, the one query or command to run first.
 - **Docs disagree?** — any claim in the map/ADRs the code contradicts.
-- **If this is a step diff** — what changed, why (from the step's Goal), what a reviewer should have worried about, and whether the evidence in the progress row matches what you see.
+- **If this is a step diff** — what changed, why (from the step's Goal), what a reviewer should have worried about, and whether the evidence in its step record matches what you see.
 
 Never paraphrase a summary as if it were the code. Never edit anything.
